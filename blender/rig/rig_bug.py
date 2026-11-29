@@ -828,6 +828,17 @@ bind(straw)
 # ---------------------------------------------------------------------------
 # 10. 仕上げ
 # ---------------------------------------------------------------------------
+# 中身が空のアクション (元ファイルの ArmatureAction) が割り当たっていると、
+# 「ユーザー トランスフォームをクリア」が何も戻さないので外す (キーがあるときは残す)
+ad = arm.animation_data
+if ad and ad.action:
+    act = ad.action
+    keys = sum(len(cb.fcurves) for layer in act.layers for st in layer.strips for cb in st.channelbags)
+    if keys == 0:
+        ad.action = None
+        if act.users == 0:
+            bpy.data.actions.remove(act)
+        log("removed empty action from the rig")
 for p in arm.pose.bones:
     p.location = (0, 0, 0)
     p.rotation_quaternion = (1, 0, 0, 0)

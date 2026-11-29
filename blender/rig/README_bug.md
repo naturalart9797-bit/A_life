@@ -39,6 +39,8 @@ blender -b bug_v014.blend --python rig_bug.py -- bug_v014_rig.blend
 
 左右とも `.L` / `.R` 付き。ボーンコレクション：`Root` `Torso` `Arms FK` `Fingers` `Legs FK` `IK` `Antennae` `Wings` `Wings Deform` `Proboscis` `Proboscis Deform`。
 
+- **ポーズのリセット**：ポーズモードで A（全選択）→ Alt+G / Alt+R / Alt+S、またはメニュー「ポーズ → トランスフォームをクリア → すべて」。「ユーザー トランスフォームをクリア」はキーを打った後は、キーの値に戻ります（キーが無ければレストポーズ）
+  - 元ファイルの空のアクション `ArmatureAction` が割り当たっていて「ユーザー トランスフォームをクリア」が効かなかったので、割り当てを外して削除しました
 - **IK / FK の切り替え**：`foot_ik.L` などを選び、N パネル →「アイテム」→「プロパティ」の `ik_fk`（1 = IK、0 = FK）
 
 ## 触角（ぐねりと曲げる）
