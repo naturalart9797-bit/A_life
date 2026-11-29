@@ -140,7 +140,7 @@ def wgt_sphere(name, r, seg=16):
 class Rig:
     def __init__(self, name, location):
         data = bpy.data.armatures.new(name)
-        data.display_type = 'OCTAHEDRAL'
+        data.display_type = 'BBONE'        # B-Bone 表示 (尾の骨が曲線で見える)
         self.o = bpy.data.objects.new(name, data)
         self.o.location = V(location)
         self.o.show_in_front = True
@@ -160,6 +160,7 @@ class Rig:
             eb.parent = self.o.data.edit_bones[parent]
             eb.use_connect = connect
         eb.use_deform = deform
+        eb.bbone_x = eb.bbone_z = max(0.002, (eb.tail - eb.head).length * 0.06)   # 表示の太さ
         if coll:
             self.colls.setdefault(coll, []).append(name)
         return eb
@@ -303,18 +304,16 @@ def build_fairy():
         eb.bbone_handle_type_end = 'AUTO'
         tail.append(n)
         prev = n
-    # 中間チェーン: fit = 穴〜torso を結ぶ (伸縮あり) / fix = 長さ固定
-    for kind in ('fit', 'fix'):
-        prev = 'root'
-        for i in range(N_TAIL):
-            z0 = HOLE_Z + (HIP_Z - HOLE_Z) * i / N_TAIL
-            z1 = HOLE_Z + (HIP_Z - HOLE_Z) * (i + 1) / N_TAIL
-            n = f'MCH-tail_{kind}.{i + 1:03d}'
-            rig.bone(n, (0, Y, z0), (0, Y, z1), parent=prev, connect=i > 0, coll='MCH')
-            prev = n
-        # ねじれ測定用: チェーンの先にぶら下がり、torso の向きをコピーする
-        rig.bone(f'MCH-twist_{kind}', (0, Y, HIP_Z), (0, Y, HIP_Z + 0.1), parent=prev,
-                 coll='MCH')
+    # 計算用チェーン (Spline IK を受ける。DEF-tail はこれをコピーしてからねじれ補正する)
+    prev = 'root'
+    for i in range(N_TAIL):
+        z0 = HOLE_Z + (HIP_Z - HOLE_Z) * i / N_TAIL
+        z1 = HOLE_Z + (HIP_Z - HOLE_Z) * (i + 1) / N_TAIL
+        n = f'MCH-tail.{i + 1:03d}'
+        rig.bone(n, (0, Y, z0), (0, Y, z1), parent=prev, connect=i > 0, coll='MCH')
+        prev = n
+    # ねじれ測定用: チェーンの先にぶら下がり、上半身の向きをコピーする
+    rig.bone('MCH-twist', (0, Y, HIP_Z), (0, Y, HIP_Z + 0.1), parent=prev, coll='MCH')
 
     # コントローラー: root (穴) / tail_ctrl.01〜 (穴〜境目を等間隔) / torso (境目 = 上半身)
     rig.bone('torso', (0, Y, HIP_Z), (0, Y - 0.22, HIP_Z), parent='root', roll=(0, 0, 1),
@@ -374,7 +373,7 @@ def build_fairy():
                          connect=k > 0, deform=True, roll=(0, 0, 1), coll='Fingers')
                 prevf = n
     mode('OBJECT')
-    rig.finish_collections(hidden=('Deform', 'MCH'))
+    rig.finish_collections(hidden=('MCH',))
 
     # ---------------- 蛇部分: Spline IK カーブ
     cu = bpy.data.curves.new('fairy_tail_curve', 'CURVE')
@@ -403,75 +402,36 @@ def build_fairy():
         bw = arm.matrix_world @ pb[n].matrix
         h.matrix_inverse = (cobj.matrix_world.inverted() @ bw).inverted()
         h.center = cobj.matrix_world.inverted() @ bw.translation
-    for kind, ymode in (('fit', 'FIT_CURVE'), ('fix', 'BONE_ORIGINAL')):
-        ik = pb[f'MCH-tail_{kind}.{N_TAIL:03d}'].constraints.new('SPLINE_IK')
-        ik.target = cobj
-        ik.chain_count = N_TAIL
-        ik.y_scale_mode = ymode
-        ik.xz_scale_mode = 'NONE'
-        ik.use_curve_radius = False
-        ik.use_even_divisions = True
-
-    # tail_length_lock: 0 = 上半身は torso に固定 (尾が伸縮) / 1 = 尾の長さ固定 (上半身は尾の先へ)
-    tor = pb['torso']
-    tor['tail_length_lock'] = 0.0
-    tor.id_properties_ui('tail_length_lock').update(
-        min=0.0, max=1.0, soft_min=0.0, soft_max=1.0,
-        description='0 = 上半身は torso の位置に固定 (尾が伸縮して届く) / '
-                    '1 = 尾の長さを固定 (上半身の位置は尾の先、向きは torso)')
-
-    def lock_driver(con):
-        d = con.driver_add('influence').driver
-        d.type = 'AVERAGE'
-        v = d.variables.new()
-        v.type = 'SINGLE_PROP'
-        v.targets[0].id = arm
-        v.targets[0].data_path = 'pose.bones["torso"]["tail_length_lock"]'
+    ik = pb[f'MCH-tail.{N_TAIL:03d}'].constraints.new('SPLINE_IK')
+    ik.target = cobj
+    ik.chain_count = N_TAIL
+    ik.y_scale_mode = 'FIT_CURVE'      # 穴から torso までを結ぶ
+    ik.xz_scale_mode = 'NONE'
+    ik.use_curve_radius = False
+    ik.use_even_divisions = True
 
     for i in range(N_TAIL):
-        for kind in ('fit', 'fix'):
-            c = pb[tail[i]].constraints.new('COPY_TRANSFORMS')
-            c.name = kind
-            c.target, c.subtarget = arm, f'MCH-tail_{kind}.{i + 1:03d}'
-            if kind == 'fix':
-                lock_driver(c)
-    # ---- ツイスト補正: 尾の先と torso のねじれの差を、尾全体に根元 0% → 先端 100% で分配
-    for kind in ('fit', 'fix'):
-        c = pb[f'MCH-twist_{kind}'].constraints.new('COPY_ROTATION')
-        c.target, c.subtarget = arm, 'hips'      # hips = torso の向き (縦向きの骨)
+        c = pb[tail[i]].constraints.new('COPY_TRANSFORMS')
+        c.name = 'follow curve'
+        c.target, c.subtarget = arm, f'MCH-tail.{i + 1:03d}'
+    # ---- ツイスト補正: 尾の先と上半身のねじれの差を、尾全体に根元 0% → 先端 100% で分配
+    c = pb['MCH-twist'].constraints.new('COPY_ROTATION')
+    c.target, c.subtarget = arm, 'hips'      # hips = torso の向き (縦向きの骨)
     for i in range(N_TAIL):
         f = (i + 1) / N_TAIL
-        for kind in ('fit', 'fix'):
-            c = pb[tail[i]].constraints.new('TRANSFORM')
-            c.name = f'twist {kind}'
-            c.target, c.subtarget = arm, f'MCH-twist_{kind}'
-            c.owner_space = c.target_space = 'LOCAL'
-            c.map_from = 'ROTATION'
-            c.from_rotation_mode = 'SWING_TWIST_Y'
-            c.from_min_y_rot, c.from_max_y_rot = -math.pi, math.pi
-            c.map_to = 'ROTATION'
-            c.map_to_x_from = c.map_to_y_from = c.map_to_z_from = 'Y'
-            c.to_min_x_rot = c.to_max_x_rot = 0.0
-            c.to_min_z_rot = c.to_max_z_rot = 0.0
-            c.to_min_y_rot, c.to_max_y_rot = -math.pi * f, math.pi * f
-            c.mix_mode_rot = 'AFTER'
-            if kind == 'fix':
-                lock_driver(c)
-            else:
-                d = c.driver_add('influence').driver
-                d.type = 'SCRIPTED'
-                v = d.variables.new()
-                v.name = 'lock'
-                v.type = 'SINGLE_PROP'
-                v.targets[0].id = arm
-                v.targets[0].data_path = 'pose.bones["torso"]["tail_length_lock"]'
-                d.expression = '1 - lock'
-
-    c = pb['hips'].constraints.new('COPY_LOCATION')
-    c.name = 'ride tail tip'
-    c.target, c.subtarget = arm, f'MCH-tail_fix.{N_TAIL:03d}'
-    c.head_tail = 1.0
-    lock_driver(c)
+        c = pb[tail[i]].constraints.new('TRANSFORM')
+        c.name = 'twist'
+        c.target, c.subtarget = arm, 'MCH-twist'
+        c.owner_space = c.target_space = 'LOCAL'
+        c.map_from = 'ROTATION'
+        c.from_rotation_mode = 'SWING_TWIST_Y'
+        c.from_min_y_rot, c.from_max_y_rot = -math.pi, math.pi
+        c.map_to = 'ROTATION'
+        c.map_to_x_from = c.map_to_y_from = c.map_to_z_from = 'Y'
+        c.to_min_x_rot = c.to_max_x_rot = 0.0
+        c.to_min_z_rot = c.to_max_z_rot = 0.0
+        c.to_min_y_rot, c.to_max_y_rot = -math.pi * f, math.pi * f
+        c.mix_mode_rot = 'AFTER'
 
     # ---------------- 腕 IK / FK
     for s in ('L', 'R'):
