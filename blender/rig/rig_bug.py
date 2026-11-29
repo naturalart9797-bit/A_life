@@ -2,7 +2,7 @@
 bug_v014.blend 用 虫リグ セットアップ
 
 使い方 (コマンドライン):
-  blender -b bug_v014.blend --python rig_bug.py -- bug_v014_rig.blend [butterfly_proboscis の親フォルダ]
+  blender -b bug_v014.blend --python rig_bug.py -- bug_v014_rig.blend
   (Blender の Scripting タブで実行する場合は、OUT_PATH を書き換えてから「実行」)
 
 やること:
@@ -12,7 +12,7 @@ bug_v014.blend 用 虫リグ セットアップ
   - 足と腕に IK (IK/FK 切替プロパティ付き)、全体を動かす root を追加
   - ウェイト: 体 = 自動ウェイト (体の骨だけ)、触角・翅・目 = 各メッシュを専用の骨だけに 100%
     → 触角・翅・口を動かしても体のメッシュは動かない
-  - 口 (straw_geo) は butterfly_proboscis アドオンの「Rig This Mesh」で head の子にリグ
+  - 口 (straw_geo): 同じ長さの B-Bone チェーン。スライダーで根元からほどけて伸びる (アドオン不要)
   - メッシュの形・UV・マテリアル・カメラ・TwistedSpear には触らない
 """
 
@@ -27,10 +27,8 @@ V = Vector
 
 argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 OUT_PATH = argv[0] if argv else bpy.path.abspath("//bug_v014_rig.blend")
-ADDON_PARENT = argv[1] if len(argv) > 1 else None
 
 RIG_NAME = "bug_rig"
-PROBOSCIS_BONES = 60
 
 # 元の名前 -> 新しい名前 (左側だけ。右は .R にミラー)
 RENAME = {
@@ -449,31 +447,296 @@ for s in SIDES:
 bind(ant)
 
 # ---------------------------------------------------------------------------
-# 9. 口 (straw_geo): butterfly_proboscis アドオンの Rig This Mesh
+# 9. 口 (straw_geo): 同じ長さの B-Bone チェーン + ほどく仕組み
+#    proboscis_base    : 口の付け根。回すと口全体の向きが変わる
+#    proboscis_uncoil  : スライダー。ローカル Y に 0 → UNCOIL_DIST 動かすと
+#                        根元から順にほどけて伸びる (0 = 巻いた形 = 元の形)
+#    proboscis_bend.01〜: 区間ごとの曲げ (X 回転 = 巻く向き、Z 回転 = 横)
+#    proboscis.01〜    : 変形用 (全部同じ長さの B-Bone)。ドライバーで動くので直接は回さない
 # ---------------------------------------------------------------------------
-if ADDON_PARENT and ADDON_PARENT not in sys.path:
-    sys.path.insert(0, ADDON_PARENT)
-if "proboscis_rig_mesh" not in dir(bpy.ops.object):
-    import butterfly_proboscis
-    butterfly_proboscis.register()
+import numpy as np
 
-before = set(bpy.data.objects)
-for o in bpy.context.selected_objects:
-    o.select_set(False)
-straw.select_set(True)
-bpy.context.view_layer.objects.active = straw
-res = bpy.ops.object.proboscis_rig_mesh(armature_name=arm.name, parent_bone="head",
-                                        prefix="proboscis", bone_count=PROBOSCIS_BONES)
-log("proboscis:", res)
+PROB_MAX_BEND = math.radians(65.0)   # 骨 1 本あたりの最大の曲がり (B-Bone なのでこれ以下なら十分なめらか)
+PROB_MIN_BONES = 32
+PROB_BBONE_SEGMENTS = 16
+PROB_BEND_CTRLS = 4                  # 曲げコントロールの数
+PROB_EXT_BEND = math.radians(20.0)   # 伸ばしきったときに残す反り (巻く向き)
+PROB_SOFTNESS = 0.3                  # ほどける境目の幅 (全長に対する割合)
+UNCOIL_DIST = 0.05                   # スライダーの移動量 (これで 100% 伸びる)
+
+
+def _arc(pts):
+    return np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))])
+
+
+def tube_centerline(obj):
+    """四角ポリゴンの筒メッシュの中心線 (根元 = 渦の外側の端 → 先端)。
+
+    筒の輪 (エッジループ) をトポロジーからたどり、各輪の頂点の平均を中心にする。
+    きつく巻いた所でも輪がまざらない。両端はキャップの先まで接線方向に延ばす。
+    """
+    mw = obj.matrix_world
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    co = np.array([tuple(mw @ v.co) for v in bm.verts])
+    rings = set()
+    for e0 in bm.edges:
+        loop, e, v = [e0], e0, e0.verts[1]
+        while True:
+            if len(v.link_edges) != 4:
+                loop = None
+                break
+            faces = set(e.link_faces)
+            nxt = [x for x in v.link_edges if x is not e and not (set(x.link_faces) & faces)]
+            if len(nxt) != 1:
+                loop = None
+                break
+            e = nxt[0]
+            if e is e0:
+                break
+            loop.append(e)
+            v = e.other_vert(v)
+            if len(loop) > 128:
+                loop = None
+                break
+        if loop:
+            rings.add(frozenset(x for ed in loop for x in (ed.verts[0].index, ed.verts[1].index)))
+    sizes = [len(r) for r in rings]
+    size = max(set(sizes), key=sizes.count)          # 筒の輪の頂点数 (いちばん多いもの)
+    rings = [r for r in rings if len(r) == size]
+    owner = {}
+    for k, r in enumerate(rings):
+        for i in r:
+            owner[i] = k
+    nbr = [set() for _ in rings]
+    for ed in bm.edges:
+        a, b = ed.verts[0].index, ed.verts[1].index
+        if a in owner and b in owner and owner[a] != owner[b]:
+            nbr[owner[a]].add(owner[b])
+            nbr[owner[b]].add(owner[a])
+    ends = [k for k in range(len(rings)) if len(nbr[k]) == 1]
+    assert len(ends) == 2, "口のメッシュが 1 本の筒になっていません"
+    centers = np.array([co[list(r)].mean(axis=0) for r in rings])
+    mid = centers.mean(axis=0)
+    start = max(ends, key=lambda k: np.linalg.norm(centers[k] - mid))  # 渦の外側 = 根元
+    order, prev, cur = [start], None, start
+    while True:
+        nx = [k for k in nbr[cur] if k != prev]
+        if not nx:
+            break
+        prev, cur = cur, nx[0]
+        order.append(cur)
+    pts = centers[order]
+    # キャップ (どの輪にも入っていない頂点) の先端まで延ばす
+    cap = np.array([i for i in range(len(co)) if i not in owner])
+    out = []
+    for end, prev_pt in ((pts[0], pts[1]), (pts[-1], pts[-2])):
+        t = (end - prev_pt) / np.linalg.norm(end - prev_pt)
+        near = cap[np.linalg.norm(co[cap] - end, axis=1) < np.linalg.norm(pts[0] - pts[1]) * 4]
+        reach = float(np.max((co[near] - end) @ t)) if len(near) else 0.0
+        out.append(end + t * max(reach, 0.0))
+    bm.free()
+    log(f"proboscis: {len(rings)} rings x {size} verts")
+    return np.vstack([out[0], pts, out[1]])
+
+
+def equal_chain(pts, count):
+    """折れ線に沿って、直線距離がすべて同じ count 本の骨の関節位置 (最後の関節 = 先端)。"""
+    seg = np.linalg.norm(np.diff(pts, axis=0), axis=1)
+    seg_arc = np.concatenate([[0.0], np.cumsum(seg)])
+    total = float(seg_arc[-1])
+
+    def place(length):
+        """length の弦で count 本置く。(関節, 最後の関節から先端までの残りの弧長 / 置けなければ None)"""
+        joints, cur, k, arc = [pts[0]], pts[0], 0, 0.0
+        for _ in range(count):
+            hit = None
+            for j in range(k, len(pts) - 1):
+                if np.linalg.norm(pts[j + 1] - cur) >= length:
+                    d, f = pts[j + 1] - pts[j], pts[j] - cur
+                    dd, fd = float(d @ d), float(f @ d)
+                    disc = max(fd * fd - dd * (float(f @ f) - length * length), 0.0)
+                    t = min(max((-fd + math.sqrt(disc)) / max(dd, 1e-20), 0.0), 1.0)
+                    hit = (pts[j] + d * t, j, seg_arc[j] + seg[j] * t)
+                    break
+            if hit is None:
+                return joints, None
+            cur, k, arc = hit
+            joints.append(cur)
+        return joints, total - arc
+
+    lo, hi = total / count * 0.5, total / count
+    for _ in range(80):
+        m = 0.5 * (lo + hi)
+        rest = place(m)[1]
+        if rest is None:
+            hi = m
+        else:
+            lo = m
+    # 先端はきつく巻いているので、最後の関節は先端のわずかに手前で止まる
+    # (先端までの頂点は最後の骨が受け持つ)
+    joints, _ = place(lo)
+    return [V(j) for j in joints]
+
+
+def signed_angle(a, b, axis):
+    return math.atan2(axis.dot(a.cross(b)), a.dot(b))
+
+
+# --- 中心線 (左右対称なので x = 0 の面に乗せる) ---
+co = np.array([tuple(straw.matrix_world @ v.co) for v in straw.data.vertices])
+center_pts = tube_centerline(straw)
+center_pts[:, 0] = 0.0
+center_arc = _arc(center_pts)
+AX = V((1, 0, 0))                     # 巻きの軸 = 骨の X 軸 (全部同じ向き)
+
+# 骨の本数: 1 本あたりの曲がりが PROB_MAX_BEND 以下になる最小の本数
+for count in range(PROB_MIN_BONES, 200):
+    joints = equal_chain(center_pts, count)
+    dirs = [(joints[i + 1] - joints[i]).normalized() for i in range(count)]
+    rel = [0.0] + [signed_angle(dirs[i - 1], dirs[i], AX) for i in range(1, count)]
+    if max(abs(a) for a in rel) <= PROB_MAX_BEND:
+        break
+lens = [(joints[i + 1] - joints[i]).length for i in range(count)]
+log(f"proboscis: {count} bones, length {min(lens):.5f}-{max(lens):.5f}, "
+    f"max bend {math.degrees(max(abs(a) for a in rel)):.1f} deg, total {sum(lens):.4f}")
+
+# --- 骨 ---
+set_mode(arm, "EDIT")
+eb = arm.data.edit_bones
+seg = lens[0]
+base = eb.new("proboscis_base")
+base.head = joints[0] - dirs[0] * seg * 2.5
+base.tail = joints[0].copy()
+roll_x_to(base, AX)
+base.parent = eb["head"]
+base.use_deform = False
+
+def_names = [f"proboscis.{i + 1:02d}" for i in range(count)]
+prev = base
+for i, n in enumerate(def_names):
+    b = eb.new(n)
+    b.head, b.tail = joints[i].copy(), joints[i + 1].copy()
+    roll_x_to(b, AX)
+    b.parent = prev
+    b.use_connect = True
+    b.bbone_segments = PROB_BBONE_SEGMENTS
+    b.bbone_handle_type_start = "AUTO"
+    b.bbone_handle_type_end = "AUTO"
+    b.inherit_scale = "NONE"
+    prev = b
+
+# ほどくスライダー: 付け根の前 (-Y) に置き、前へ引くと伸びる
+sl = eb.new("proboscis_uncoil")
+sl.head = joints[0] + V((0, -0.03, 0))
+sl.tail = sl.head + V((0, -0.02, 0))
+roll_x_to(sl, AX)
+sl.parent = base
+sl.use_deform = False
+
+# 曲げコントロール: 区間の最初の骨の付け根に置き、1 つ手前の骨の子に
+sections = [round(k * count / PROB_BEND_CTRLS) for k in range(PROB_BEND_CTRLS + 1)]
+bend_names = []
+for k in range(PROB_BEND_CTRLS):
+    a = sections[k]
+    n = f"proboscis_bend.{k + 1:02d}"
+    b = eb.new(n)
+    b.head = joints[a].copy()
+    b.tail = joints[a] + dirs[a] * seg * 1.5
+    roll_x_to(b, AX)
+    b.parent = eb[def_names[a - 1]] if a > 0 else base
+    b.use_deform = False
+    bend_names.append(n)
+
+bpy.ops.object.mode_set(mode="POSE")
+pb = arm.pose.bones
+
+for c in ("Proboscis", "Proboscis Deform"):
+    data.collections.new(c)
+for n in ["proboscis_base", "proboscis_uncoil"] + bend_names:
+    data.collections["Proboscis"].assign(data.bones[n])
+for n in def_names:
+    data.collections["Proboscis Deform"].assign(data.bones[n])
+
+# スライダーは Y 方向だけ 0〜UNCOIL_DIST
+p = pb["proboscis_uncoil"]
+p.lock_location = (True, False, True)
+p.lock_rotation = (True, True, True)
+p.lock_rotation_w = True
+p.lock_scale = (True, True, True)
+lim = p.constraints.new("LIMIT_LOCATION")
+lim.use_min_y = lim.use_max_y = True
+lim.min_y, lim.max_y = 0.0, UNCOIL_DIST
+lim.owner_space = "LOCAL"
+lim.use_transform_limit = True
+for n in bend_names:
+    p = pb[n]
+    p.rotation_mode = "XYZ"
+    p.lock_location = (True, True, True)
+    p.lock_rotation = (False, True, False)
+    p.lock_scale = (True, True, True)
+pb["proboscis_base"].rotation_mode = "XYZ"
+
+
+def add_var(drv, name, bone, ttype):
+    v = drv.variables.new()
+    v.name = name
+    v.type = "TRANSFORMS"
+    v.targets[0].id = arm
+    v.targets[0].bone_target = bone
+    v.targets[0].transform_type = ttype
+    v.targets[0].transform_space = "LOCAL_SPACE"
+
+
+# ほどく: 骨 i は位置 t_i に「ほどけの波」が来たとき、巻いた角度から伸ばした角度へ移る
+L = sum(lens)
+mids = [(sum(lens[:i]) + lens[i] / 2) / L for i in range(count)]
+ext = [0.0] + [PROB_EXT_BEND / (count - 1)] * (count - 1)
+w = PROB_SOFTNESS
+complex_exprs = 0
+for i, n in enumerate(def_names):
+    p = pb[n]
+    p.rotation_mode = "XYZ"
+    p.lock_location = (True, True, True)
+    k = next(j for j in range(PROB_BEND_CTRLS) if sections[j] <= i < sections[j + 1])
+    share = 1.0 / (sections[k + 1] - sections[k])
+    # 波の位置 = u * (1 + w) - w。 t_i より手前 w の範囲でなめらかに 0 → 1
+    t0 = mids[i] - w
+    delta = ext[i] - rel[i]
+    fx = p.driver_add("rotation_euler", 0).driver
+    fx.type = "SCRIPTED"
+    add_var(fx, "u", "proboscis_uncoil", "LOC_Y")
+    add_var(fx, "bx", bend_names[k], "ROT_X")
+    fx.expression = (f"{delta:.6f}*smoothstep({t0:.5f},{mids[i]:.5f},"
+                     f"u*{(1 + w) / UNCOIL_DIST:.6f}-{w:.5f})+bx*{share:.6f}")
+    fz = p.driver_add("rotation_euler", 2).driver
+    fz.type = "SCRIPTED"
+    add_var(fz, "bz", bend_names[k], "ROT_Z")
+    fz.expression = f"bz*{share:.6f}"
+    complex_exprs += (not fx.is_simple_expression) + (not fz.is_simple_expression)
+assert complex_exprs == 0, "ドライバー式が Simple Expression になっていません"
+
+# --- ウェイト: 弧長で 1 本の骨に 100% (B-Bone がなめらかにつなぐ) ---
 bpy.ops.object.mode_set(mode="OBJECT")
-grp = bpy.data.collections["bug_grp"]
-for o in set(bpy.data.objects) - before:      # 目標の Empty を bug_grp へ
-    for c in list(o.users_collection):
-        c.objects.unlink(o)
-    grp.objects.link(o)
-    o.parent = arm
-    o.matrix_parent_inverse = arm.matrix_world.inverted()
-    log("added object:", o.name)
+for g in list(straw.vertex_groups):
+    straw.vertex_groups.remove(g)
+groups = [straw.vertex_groups.new(name=n) for n in def_names]
+# 頂点を、いちばん近い骨 (線分) に割り当てる
+jt = np.array([tuple(j) for j in joints])
+a_, b_ = jt[:-1], jt[1:]
+ab = b_ - a_
+ab2 = np.einsum("ij,ij->i", ab, ab)
+co_c = co.copy()
+co_c[:, 0] = 0.0                      # 中心面に投影して左右の差をなくす
+assign = [[] for _ in range(count)]
+for vi, c in enumerate(co_c):
+    t = np.clip(np.einsum("ij,ij->i", c - a_, ab) / ab2, 0, 1)
+    d = np.linalg.norm(a_ + ab * t[:, None] - c, axis=1)
+    assign[int(np.argmin(d))].append(vi)
+for g, idx in zip(groups, assign):
+    if idx:
+        g.add(idx, 1.0, "REPLACE")
+bind(straw)
 
 # ---------------------------------------------------------------------------
 # 10. 仕上げ
