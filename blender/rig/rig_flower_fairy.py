@@ -90,7 +90,12 @@ def smoothstep(e0, e1, x):
 
 
 # ---------------------------------------------------------------- widgets
+USE_WIDGETS = False   # 骨に形・色を付けない (Blender の標準の骨の表示)
+
+
 def _wire(name, verts, edges):
+    if not USE_WIDGETS:
+        return None
     wname = 'WGT-' + name
     if wname in bpy.data.objects:
         return bpy.data.objects[wname]
@@ -172,6 +177,8 @@ class Rig:
             bc.is_visible = cname not in hidden
 
     def shape(self, name, wgt, color, rot=None):
+        if wgt is None:
+            return
         pb = self.o.pose.bones[name]
         pb.custom_shape = wgt
         pb.use_custom_shape_bone_size = False
@@ -374,7 +381,7 @@ def build_fairy():
                          connect=k > 0, deform=True, roll=(0, 0, 1), coll='Fingers')
                 prevf = n
     mode('OBJECT')
-    rig.finish_collections(hidden=('Deform', 'MCH'))
+    rig.finish_collections(hidden=('MCH',))
 
     # ---------------- 蛇部分: Spline IK カーブ
     cu = bpy.data.curves.new('fairy_tail_curve', 'CURVE')
@@ -703,7 +710,8 @@ def main(out_path=None):
     active = bpy.context.view_layer.objects.active
     frame = bpy.context.scene.frame_current
 
-    get_coll(WGT_COLL, exclude=True)
+    if USE_WIDGETS:
+        get_coll(WGT_COLL, exclude=True)
     build_fairy()
     build_stomach_keys()
 
