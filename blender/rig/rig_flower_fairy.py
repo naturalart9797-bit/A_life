@@ -568,6 +568,7 @@ def build_fairy():
 
     # ---------------- ウェイト
     weight_fairy(fairy, arm, tail)
+    fix_head_weights(fairy)
     for n in ['eye_L_geo', 'eye_R_geo']:
         parent_to_bone(obj(n), arm, 'head')
     return arm
@@ -621,7 +622,7 @@ def weight_fairy(fairy, arm, tail):
     tail_top = BLEND_HI
     for v in fairy.data.vertices:
         p = fairy.matrix_world @ v.co
-        if p.z < tail_top:
+        if p.z < tail_top and abs(p.x) < 0.2:      # 体の中心付近だけ (下ろした手・指先は除く)
             for g in list(v.groups):
                 fairy.vertex_groups[g.group].remove([v.index])
             if p.z < HOLE_Z - 0.04:
@@ -644,6 +645,30 @@ def weight_fairy(fairy, arm, tail):
         elif sum(g.weight for g in v.groups) < 1e-3:
             best = min(segs, key=lambda k: seg_dist(p, *segs[k]))
             fairy.vertex_groups[best].add([v.index], 1.0, 'REPLACE')
+
+
+def fix_head_weights(fairy):
+    """頭 (顎の下まで) は head に 100%。顎の下〜首の後ろを結ぶ面より上を頭とし、
+    その下の薄い帯だけ首となめらかにつなぐ"""
+    # 面: 顎の下 (y=-0.06, z=20.662) と 首の後ろ (y=0.07, z=20.695) を通る、左右方向に水平な面
+    fy, fz, by, bz = -0.06, 20.662, 0.07, 20.695
+    band = 0.012
+    head = fairy.vertex_groups['head']
+    neck = fairy.vertex_groups['neck']
+    for v in fairy.data.vertices:
+        p = fairy.matrix_world @ v.co
+        if abs(p.x) > 0.15 or p.z < 20.6:
+            continue
+        zp = fz + (p.y - fy) * (bz - fz) / (by - fy)
+        d = p.z - zp
+        if d < -band:
+            continue
+        t = 1.0 if d >= 0 else smoothstep(-band, 0.0, d)
+        for g in list(v.groups):
+            fairy.vertex_groups[g.group].remove([v.index])
+        head.add([v.index], t, 'REPLACE')
+        if t < 1.0:
+            neck.add([v.index], 1.0 - t, 'REPLACE')
 
 
 def parent_to_bone(child, arm, bone_name):
