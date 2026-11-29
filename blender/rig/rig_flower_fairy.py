@@ -188,9 +188,93 @@ def mesh_center_near(verts, x, y, r=0.005, z_hint=None):
     return sum(p.z for p in s) / len(s) if s else None
 
 
+def finger_chains(fairy):
+    """左手の各指の関節位置をメッシュから求める。
+    指先からの表面距離が等しい頂点の「輪」の中心をたどって指の中心線を作り、
+    輪が急に太くなる所 (水かき) を付け根とする。"""
+    import heapq
+    me = fairy.data
+    vs = [fairy.matrix_world @ v.co for v in me.vertices]
+    hand = [i for i, p in enumerate(vs) if p.x > 0.44 and p.z > 20.1]
+    hs = set(hand)
+    adj = {i: [] for i in hand}
+    for e in me.edges:
+        a, b = e.vertices
+        if a in hs and b in hs:
+            adj[a].append(b)
+            adj[b].append(a)
+
+    def dijkstra(src):
+        d = {i: 1e9 for i in hand}
+        pq = [(0.0, i) for i in src]
+        for i in src:
+            d[i] = 0.0
+        heapq.heapify(pq)
+        while pq:
+            dd, i = heapq.heappop(pq)
+            if dd > d[i]:
+                continue
+            for j in adj[i]:
+                nd = dd + (vs[i] - vs[j]).length
+                if nd < d[j]:
+                    d[j] = nd
+                    heapq.heappush(pq, (nd, j))
+        return d
+
+    dw = dijkstra([i for i in hand if vs[i].x < 0.455])
+    tips = []
+    for i in hand:
+        if dw[i] > 1e8:
+            continue
+        ring = {i}
+        for _ in range(3):
+            ring |= {k for j in ring for k in adj[j]}
+        if all(dw[i] >= dw[j] for j in ring):
+            tips.append(i)
+    tips = sorted(tips, key=lambda i: -dw[i])[:5]
+    tips = sorted(tips, key=lambda i: vs[i].y)          # 親指 (前 = -Y) から小指へ
+    wrist = V((0.462, 0.0, 20.355))
+    out = {}
+    for name, ti in zip(('thumb', 'index', 'middle', 'ring', 'pinky'), tips):
+        dt = dijkstra([ti])
+        line = [(0.0, vs[ti].copy())]
+        rs = []
+        d = 0.004
+        while d < 0.12:
+            band = [vs[i] for i in hand if abs(dt[i] - d) < 0.0015]
+            if len(band) >= 4:
+                c = sum(band, V()) / len(band)
+                r = max((p - c).length for p in band)
+                if len(rs) >= 5 and r > 1.6 * sorted(rs)[len(rs) // 2]:
+                    break
+                rs.append(r)
+                line.append((d, c))
+            d += 0.002
+        L = line[-1][0]
+
+        def at(dd):
+            for (d0, c0), (d1, c1) in zip(line, line[1:]):
+                if d0 <= dd <= d1:
+                    return c0.lerp(c1, (dd - d0) / (d1 - d0))
+            return line[-1][1]
+        # 水かき付近は隣の指と混ざるので、指のまっすぐな部分 (50〜85%) から向きを決める
+        web = at(L * 0.85)
+        dirv = (web - at(L * 0.5)).normalized()
+        if name == 'thumb':
+            base = wrist.lerp(web, 0.3)
+            pts = [base, at(L * 0.6), at(L * 0.28), vs[ti].copy()]
+        else:
+            knuckle = web + dirv * (0.3 * L)
+            T = L * 1.15
+            pts = [knuckle, at(T * 0.55), at(T * 0.25), vs[ti].copy()]
+        out[name] = pts
+    return out
+
+
 def build_fairy():
     fairy = obj('fairy_geo')
     fverts = [fairy.matrix_world @ v.co for v in fairy.data.vertices]
+    fingers = finger_chains(fairy)
     rig = Rig('fairy_rig', (0, Y, HIP_Z))      # 原点は腰
     arm = rig.o
     set_active(arm)
@@ -198,8 +282,10 @@ def build_fairy():
 
     # --- root と蛇部分
     # root は腰 (全体を腰基準で動かす)。尾の始まり (穴) は tail_start
-    rig.bone('root', (0, Y, HIP_Z), (0, Y, HIP_Z + 0.3), coll='Root')
-    rig.bone('tail_start', (0, Y, HOLE_Z), (0, Y, HOLE_Z + 0.12), parent='root', coll='Tail')
+    # 操作専用の骨は背骨・尾と重ならないよう、横向き (後ろ / 前) にする
+    rig.bone('root', (0, Y, HIP_Z), (0, Y + 0.35, HIP_Z), roll=(0, 0, 1), coll='Root')
+    rig.bone('tail_start', (0, Y, HOLE_Z), (0, Y + 0.08, HOLE_Z), parent='root',
+             roll=(0, 0, 1), coll='Tail')
     rig.bone('DEF-tail_base', (0, Y, HOLE_Z), (0, Y, HOLE_Z - 0.3), parent='tail_start',
              deform=True, coll='Deform')
     tail = []
@@ -231,13 +317,14 @@ def build_fairy():
                  coll='MCH')
 
     # コントローラー: root (穴) / tail_ctrl.01〜 (穴〜境目を等間隔) / torso (境目 = 上半身)
-    rig.bone('torso', (0, Y, HIP_Z), (0, Y, HIP_Z + 0.25), parent='root', coll='Torso')
+    rig.bone('torso', (0, Y, HIP_Z), (0, Y - 0.22, HIP_Z), parent='root', roll=(0, 0, 1),
+             coll='Torso')
     lo, hi = HOLE_Z, HIP_Z
     ctrl_names = []
     for i in range(1, N_TAIL_CTRL + 1):
         z = lo + (hi - lo) * i / (N_TAIL_CTRL + 1)
         n = f'tail_ctrl.{i:02d}'
-        rig.bone(n, (0, Y, z), (0, Y, z + 0.12), parent='root', coll='Tail')
+        rig.bone(n, (0, Y, z), (0, Y + 0.06, z), parent='root', roll=(0, 0, 1), coll='Tail')
         ctrl_names.append((n, z))
     # カーブの点: 両端は 2 点ずつ (穴からまっすぐ出て、上半身の向きにまっすぐ入る)
     curve_pts = ([('tail_start', HOLE_Z), ('tail_start', HOLE_Z + END_TAN)] + ctrl_names +
@@ -261,8 +348,8 @@ def build_fairy():
         def P(x, y, z):
             return V((x * sx, y, z))
         sh, el, wr = P(0.11, 0.06, 20.54), P(0.30, 0.066, 20.448), P(0.462, 0.0, 20.355)
-        mid = FINGERS['middle'][0]
-        hand_tip = P(mid[0], mid[1], mesh_center_near(fverts, mid[0], mid[1], z_hint=20.31) or 20.31)
+        mk = fingers['middle'][0]
+        hand_tip = P(mk.x, mk.y, mk.z)
         arm_pts[s] = (sh, el, wr, hand_tip)
         rig.bone(f'shoulder.{s}', P(0.02, 0.04, 20.555), sh, parent='chest', deform=True,
                  roll=(0, 0, 1), coll='Arms')
@@ -278,15 +365,7 @@ def build_fairy():
         pole = el + V((0, 0.25, 0))
         rig.bone(f'arm_pole.{s}', pole, pole + V((0, 0.05, 0)), parent='hips',
                  roll=(0, 0, 1), coll='Arm IK')
-        for f, ((bx, by), tip) in FINGERS.items():
-            base = V((bx, by, mesh_center_near(fverts, bx, by, z_hint=tip[2]) or tip[2]))
-            tip = V(tip)
-            pts = [base]
-            for t in (0.42, 0.75):
-                p = base.lerp(tip, t)
-                z = mesh_center_near(fverts, p.x, p.y, r=0.004, z_hint=p.z)
-                pts.append(V((p.x, p.y, z if z is not None else p.z)))
-            pts.append(tip)
+        for f, pts in fingers.items():
             prevf = f'hand.{s}'
             for k in range(3):
                 n = f'{f}.{k + 1:02d}.{s}'
@@ -359,7 +438,7 @@ def build_fairy():
     # ---- ツイスト補正: 尾の先と torso のねじれの差を、尾全体に根元 0% → 先端 100% で分配
     for kind in ('fit', 'fix'):
         c = pb[f'MCH-twist_{kind}'].constraints.new('COPY_ROTATION')
-        c.target, c.subtarget = arm, 'torso'
+        c.target, c.subtarget = arm, 'hips'      # hips = torso の向き (縦向きの骨)
     for i in range(N_TAIL):
         f = (i + 1) / N_TAIL
         for kind in ('fit', 'fix'):
@@ -419,11 +498,12 @@ def build_fairy():
             v.targets[0].data_path = f'pose.bones["hand_ik.{s}"]["IK_FK"]'
 
     # ---------------- 形状と色
-    rig.shape('root', wgt_square('root', 0.32), COL_CENTER)
-    rig.shape('tail_start', wgt_circle('tail_start', 0.17), COL_TAIL)
-    rig.shape('torso', wgt_circle('torso', 0.20), COL_CENTER)
+    # 横向きの骨なので、輪は 90° 回して水平に表示
+    rig.shape('root', wgt_square('root', 0.32), COL_CENTER, rot=(math.pi / 2, 0, 0))
+    rig.shape('tail_start', wgt_circle('tail_start', 0.17), COL_TAIL, rot=(math.pi / 2, 0, 0))
+    rig.shape('torso', wgt_circle('torso', 0.20), COL_CENTER, rot=(math.pi / 2, 0, 0))
     for n, z in ctrl_names:
-        rig.shape(n, wgt_circle('tail_ctrl', 0.13), COL_TAIL)
+        rig.shape(n, wgt_circle('tail_ctrl', 0.13), COL_TAIL, rot=(math.pi / 2, 0, 0))
     sizes = {'spine': 0.12, 'spine.001': 0.12, 'chest': 0.15,
              'neck': 0.06, 'head': 0.13}
     for n, r in sizes.items():
