@@ -1,0 +1,11 @@
+schema_version = "1.0.0"
+
+id = "maya_weight_paint"
+version = "1.0.0"
+name = "Maya-style Weight Paint"
+tagline = "Maya Paint Skin Weights Tool style UI for weight painting"
+maintainer = "A_life"
+type = "add-on"
+tags = ["Rigging", "Paint"]
+blender_version_min = "4.2.0"
+license = ["SPDX:GPL-3.0-or-later"]
