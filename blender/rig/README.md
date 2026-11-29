@@ -1,6 +1,8 @@
 # flower_v008 リグ
 
-`flower_v008_rig.blend` は、`flower_v008.blend` に `rig_flower_fairy.py` を実行して作ったファイルです。
+`flower_v010_rig.blend` は、`flower_v008.blend` に `rig_flower_fairy.py` を実行して作ったファイルです（最新）。
+
+骨の位置は、調整していただいた `flower_v009_rig.blend` の体幹と左側（`.L`）を使っています（スクリプト内の `BONE_LAYOUT`）。右側は左をミラーして作り、体幹のロールはまっすぐに直しています。
 
 ## 変更したもの（これ以外は元ファイルのまま）
 - `fairy_geo`：ウェイトと Armature モディファイア（Subdivision の前）を追加

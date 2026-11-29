@@ -46,6 +46,37 @@ FINGERS = {
     'pinky':  ((0.532, 0.000), (0.5693, 0.0012, 20.2816)),
 }
 
+# ユーザーが調整した骨の位置 (flower_v009_rig.blend の左側 + 体幹、ワールド座標)
+# head / tail / z (ロール方向の Z 軸)。右側は左をミラーして作る。体幹のロールはまっすぐに直す
+BONE_LAYOUT = {
+    'hips': {'head': (0.0, 0.03, 20.2), 'tail': (0.0, 0.02498, 20.3), 'z': (-0.0, -0.99874, -0.0501)},
+    'spine': {'head': (0.0, 0.02498, 20.3), 'tail': (0.0, 0.02581, 20.40768), 'z': (0.0, -0.99997, 0.00771)},
+    'spine.001': {'head': (0.0, 0.02581, 20.40768), 'tail': (0.0, 0.03269, 20.51138), 'z': (0.0, -0.99781, 0.06618)},
+    'chest': {'head': (0.0, 0.03269, 20.51138), 'tail': (0.0, 0.02891, 20.61811), 'z': (0.0, -0.99937, -0.03543)},
+    'neck': {'head': (0.0, 0.02891, 20.61811), 'tail': (0.0, -0.0128, 20.7042), 'z': (0.0, -0.89996, -0.43597)},
+    'head': {'head': (0.0, -0.0128, 20.7042), 'tail': (0.0, -0.01549, 20.90782), 'z': (0.0, -0.99991, -0.01324)},
+    'arm_pole.L': {'head': (0.33273, 0.21552, 20.42614), 'tail': (0.33273, 0.26552, 20.42614), 'z': (-0.0, 0.0, 1.0)},
+    'shoulder.L': {'head': (0.02, 0.04, 20.55548), 'tail': (0.1376, 0.06, 20.55239), 'z': (0.02531, 0.0054, 0.99966)},
+    'upper_arm.L': {'head': (0.1376, 0.06, 20.55239), 'tail': (0.3386, 0.06648, 20.43222), 'z': (0.51272, 0.01545, 0.85842)},
+    'forearm.L': {'head': (0.3386, 0.06648, 20.43222), 'tail': (0.48565, -0.00499, 20.35351), 'z': (0.44023, -0.07915, 0.89439)},
+    'hand.L': {'head': (0.48565, -0.00499, 20.35351), 'tail': (0.52053, -0.01748, 20.32953), 'z': (0.47278, -0.28271, 0.8346)},
+    'thumb.01.L': {'head': (0.48332, -0.02084, 20.34566), 'tail': (0.49491, -0.05238, 20.32251), 'z': (-0.93042, -0.36514, 0.03164)},
+    'thumb.02.L': {'head': (0.49491, -0.05238, 20.32251), 'tail': (0.50138, -0.06606, 20.30077), 'z': (-0.92598, -0.37555, -0.03891)},
+    'thumb.03.L': {'head': (0.50138, -0.06606, 20.30077), 'tail': (0.50748, -0.07588, 20.28289), 'z': (-0.90781, -0.41083, -0.08425)},
+    'index.01.L': {'head': (0.53198, -0.04116, 20.31973), 'tail': (0.5542, -0.05155, 20.30189), 'z': (0.52057, -0.27432, 0.80856)},
+    'index.02.L': {'head': (0.5542, -0.05155, 20.30189), 'tail': (0.565, -0.05631, 20.28901), 'z': (0.66638, -0.31634, 0.67517)},
+    'index.03.L': {'head': (0.565, -0.05631, 20.28901), 'tail': (0.57484, -0.06061, 20.27322), 'z': (0.73777, -0.37437, 0.56173)},
+    'middle.01.L': {'head': (0.53689, -0.02524, 20.31779), 'tail': (0.55863, -0.0316, 20.29929), 'z': (0.63026, -0.089, 0.77126)},
+    'middle.02.L': {'head': (0.55863, -0.0316, 20.29929), 'tail': (0.57014, -0.0356, 20.28327), 'z': (0.78634, -0.14337, 0.60093)},
+    'middle.03.L': {'head': (0.57014, -0.0356, 20.28327), 'tail': (0.57945, -0.03979, 20.26497), 'z': (0.86265, -0.16738, 0.47731)},
+    'ring.01.L': {'head': (0.53896, -0.00978, 20.31754), 'tail': (0.55959, -0.01506, 20.29964), 'z': (0.65025, -0.03254, 0.75902)},
+    'ring.02.L': {'head': (0.55959, -0.01506, 20.29964), 'tail': (0.57059, -0.01886, 20.28396), 'z': (0.81222, -0.04851, 0.58133)},
+    'ring.03.L': {'head': (0.57059, -0.01886, 20.28396), 'tail': (0.57803, -0.02164, 20.26907), 'z': (0.88819, -0.06114, 0.4554)},
+    'pinky.01.L': {'head': (0.53885, 0.00314, 20.31616), 'tail': (0.55405, 0.00158, 20.30227), 'z': (0.67655, 0.11164, 0.72788)},
+    'pinky.02.L': {'head': (0.55405, 0.00158, 20.30227), 'tail': (0.56159, 0.00059, 20.29218), 'z': (0.80208, 0.03263, 0.59632)},
+    'pinky.03.L': {'head': (0.56159, 0.00059, 20.29218), 'tail': (0.56925, -0.00044, 20.27915), 'z': (0.86052, 0.10971, 0.49746)},
+}
+
 COL_CENTER, COL_L, COL_R, COL_IK, COL_TAIL = 'THEME09', 'THEME04', 'THEME01', 'THEME02', 'THEME03'
 
 
@@ -281,7 +312,6 @@ def finger_chains(fairy):
 def build_fairy():
     fairy = obj('fairy_geo')
     fverts = [fairy.matrix_world @ v.co for v in fairy.data.vertices]
-    fingers = finger_chains(fairy)
     rig = Rig('fairy_rig', (0, Y, HIP_Z))      # 原点は腰
     arm = rig.o
     set_active(arm)
@@ -339,14 +369,14 @@ def build_fairy():
 
     # --- 体幹 (deform ボーンをそのまま FK コントローラーとして使う)
     # 上半身は torso にぶら下がる (尾を動かしても上半身は動かない)
-    body = [('hips', (0, Y, HIP_Z), (0, Y, 20.30), 'torso'),
-            ('spine', (0, Y, 20.30), (0, Y, 20.37), 'hips'),
-            ('spine.001', (0, Y, 20.37), (0, Y, 20.44), 'spine'),
-            ('chest', (0, Y, 20.44), (0, Y + 0.01, 20.58), 'spine.001'),
-            ('neck', (0, Y + 0.01, 20.58), (0, 0.0, 20.665), 'chest'),
-            ('head', (0, 0.0, 20.665), (0, 0.0, 20.95), 'neck')]
-    for n, h, t, p in body:
-        rig.bone(n, h, t, parent=p, deform=True, connect=p != 'torso',
+    LB = BONE_LAYOUT
+    body = [('hips', 'torso'), ('spine', 'hips'), ('spine.001', 'spine'), ('chest', 'spine.001'),
+            ('neck', 'chest'), ('head', 'neck')]
+    for n, p in body:
+        h, t = LB[n]['head'], LB[n]['tail']
+        # 体幹は中心線上 (x=0)、ロールは正面 (-Y) 基準でまっすぐ
+        h, t = (0.0, h[1], h[2]), (0.0, t[1], t[2])
+        rig.bone(n, h, t, parent=p, deform=True, connect=p != 'torso', roll=(0, -1, 0),
                  coll='Deform' if n == 'hips' else 'Body')   # hips は torso と同じなので操作は torso で
 
     # --- 腕・手・指
@@ -354,32 +384,27 @@ def build_fairy():
     for s, sx in (('L', 1), ('R', -1)):
         def P(x, y, z):
             return V((x * sx, y, z))
-        sh, el, wr = P(0.11, 0.06, 20.54), P(0.30, 0.066, 20.448), P(0.462, 0.0, 20.355)
-        mk = fingers['middle'][0]
-        hand_tip = P(mk.x, mk.y, mk.z)
-        arm_pts[s] = (sh, el, wr, hand_tip)
-        rig.bone(f'shoulder.{s}', P(0.02, 0.04, 20.555), sh, parent='chest', deform=True,
-                 roll=(0, 0, 1), coll='Arms')
-        rig.bone(f'upper_arm.{s}', sh, el, parent=f'shoulder.{s}', connect=True,
-                 deform=True, roll=(0, 0, 1), coll='Arms')
-        rig.bone(f'forearm.{s}', el, wr, parent=f'upper_arm.{s}', connect=True,
-                 deform=True, roll=(0, 0, 1), coll='Arms')
-        rig.bone(f'hand.{s}', wr, hand_tip, parent=f'forearm.{s}', connect=True,
-                 deform=True, roll=(0, 0, 1), coll='Arms')
-        # IK
-        rig.bone(f'hand_ik.{s}', wr, hand_tip, parent='hips', roll=(0, 0, 1),
-                 coll='Arm IK')
-        pole = el + V((0, 0.25, 0))
-        rig.bone(f'arm_pole.{s}', pole, pole + V((0, 0.05, 0)), parent='hips',
+        def LBone(base, parent, connect, coll, deform=True):
+            d = LB[f'{base}.L']
+            rig.bone(f'{base}.{s}', P(*d['head']), P(*d['tail']), parent=parent,
+                     connect=connect, deform=deform, roll=P(*d['z']), coll=coll)
+        LBone('shoulder', 'chest', False, 'Arms')
+        LBone('upper_arm', f'shoulder.{s}', True, 'Arms')
+        LBone('forearm', f'upper_arm.{s}', True, 'Arms')
+        LBone('hand', f'forearm.{s}', True, 'Arms')
+        # IK: 手のコントローラーは hand と同じ位置、肘のポールは調整された位置
+        hd = LB['hand.L']
+        rig.bone(f'hand_ik.{s}', P(*hd['head']), P(*hd['tail']), parent='hips',
+                 roll=P(*hd['z']), coll='Arm IK')
+        pd = LB['arm_pole.L']
+        rig.bone(f'arm_pole.{s}', P(*pd['head']), P(*pd['tail']), parent='hips',
                  roll=(0, 0, 1), coll='Arm IK')
-        for f, pts in fingers.items():
+        for f in ('thumb', 'index', 'middle', 'ring', 'pinky'):
             prevf = f'hand.{s}'
             for k in range(3):
-                n = f'{f}.{k + 1:02d}.{s}'
-                a, b = pts[k], pts[k + 1]
-                rig.bone(n, P(a.x, a.y, a.z), P(b.x, b.y, b.z), parent=prevf,
-                         connect=k > 0, deform=True, roll=(0, 0, 1), coll='Fingers')
-                prevf = n
+                base = f'{f}.{k + 1:02d}'
+                LBone(base, prevf, k > 0, 'Fingers')
+                prevf = f'{base}.{s}'
     mode('OBJECT')
     rig.finish_collections(hidden=('MCH',))
 
