@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "maya_weight_paint"
-version = "1.0.0"
+version = "1.1.0"
 name = "Maya-style Weight Paint"
 tagline = "Maya Paint Skin Weights Tool style UI for weight painting"
 maintainer = "A_life"

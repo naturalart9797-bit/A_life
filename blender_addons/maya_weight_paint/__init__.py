@@ -17,14 +17,18 @@ Maya の "Paint Skin Weights Tool" に近い操作感を Blender のウェイト
 bl_info = {
     "name": "Maya-style Weight Paint",
     "author": "A_life",
-    "version": (1, 0, 0),
+    "version": (1, 1, 0),
     "blender": (4, 0, 0),
     "location": "3D Viewport > Sidebar (N) > Maya Weights",
     "description": "Maya の Paint Skin Weights Tool 風 UI と操作をウェイトペイントに追加",
     "category": "Rigging",
 }
 
+import math
+import time
+
 import bpy
+from mathutils import Euler, Quaternion, Vector
 from bpy.props import (
     BoolProperty,
     EnumProperty,
@@ -365,6 +369,142 @@ def _upd_zero(self, context):
     context.tool_settings.vertex_group_user = "ACTIVE" if self.show_zero else "NONE"
 
 
+# ---------------------------------------------------------------------------
+# Pose Test (塗りながらボーンを回して確認)
+# ---------------------------------------------------------------------------
+
+AXES = [("X", "X", "ボーンのローカル X 軸"), ("Y", "Y", "ボーンのローカル Y 軸 (ねじり)"),
+        ("Z", "Z", "ボーンのローカル Z 軸")]
+AXIS_VEC = {"X": Vector((1, 0, 0)), "Y": Vector((0, 1, 0)), "Z": Vector((0, 0, 1))}
+
+
+def active_pose_bone(context=None):
+    """アクティブなインフルエンスに対応するポーズボーン -> (armature, pose_bone)"""
+    context = context or bpy.context
+    obj = context.active_object
+    if obj is None or obj.type != "MESH":
+        return None, None
+    arm = find_armature(obj)
+    vg = obj.vertex_groups.active
+    if arm is None or vg is None or arm.pose is None:
+        return arm, None
+    return arm, arm.pose.bones.get(vg.name)
+
+
+def get_rot_quat(pb):
+    mode = pb.rotation_mode
+    if mode == "QUATERNION":
+        return pb.rotation_quaternion.copy()
+    if mode == "AXIS_ANGLE":
+        a = pb.rotation_axis_angle
+        return Quaternion(Vector((a[1], a[2], a[3])), a[0])
+    return pb.rotation_euler.to_quaternion()
+
+
+def set_rot_quat(pb, q):
+    mode = pb.rotation_mode
+    if mode == "QUATERNION":
+        pb.rotation_quaternion = q
+    elif mode == "AXIS_ANGLE":
+        axis, angle = q.to_axis_angle()
+        pb.rotation_axis_angle = (angle, axis[0], axis[1], axis[2])
+    else:
+        pb.rotation_euler = q.to_euler(mode, pb.rotation_euler)
+
+
+def _test_rot_get(i):
+    _arm, pb = active_pose_bone()
+    if pb is None:
+        return 0.0
+    if pb.rotation_mode in {"QUATERNION", "AXIS_ANGLE"}:
+        return get_rot_quat(pb).to_euler("XYZ")[i]
+    return pb.rotation_euler[i]
+
+
+def _test_rot_set(i, value):
+    _arm, pb = active_pose_bone()
+    if pb is None:
+        return
+    if pb.rotation_mode in {"QUATERNION", "AXIS_ANGLE"}:
+        e = get_rot_quat(pb).to_euler("XYZ")
+        e[i] = value
+        set_rot_quat(pb, e.to_quaternion())
+    else:
+        pb.rotation_euler[i] = value
+
+
+def _redraw_views():
+    wm = bpy.context.window_manager
+    for win in wm.windows:
+        for area in win.screen.areas:
+            if area.type == "VIEW_3D":
+                area.tag_redraw()
+
+
+# 自動スイングの状態 (タイマーで更新)
+_FLEX = {}
+
+
+def _flex_bone():
+    arm = bpy.data.objects.get(_FLEX.get("arm", ""))
+    if arm is None or arm.pose is None:
+        return None, None
+    return arm, arm.pose.bones.get(_FLEX.get("bone", ""))
+
+
+def _flex_restore():
+    _arm, pb = _flex_bone()
+    if pb is not None and "base" in _FLEX:
+        set_rot_quat(pb, _FLEX["base"])
+
+
+def flex_stop():
+    if bpy.app.timers.is_registered(_flex_tick):
+        bpy.app.timers.unregister(_flex_tick)
+    if _FLEX:
+        _flex_restore()
+        _FLEX.clear()
+        _redraw_views()
+
+
+def flex_start(context):
+    arm, pb = active_pose_bone(context)
+    if pb is None:
+        return False
+    flex_stop()
+    _FLEX.update(arm=arm.name, bone=pb.name, mesh=context.active_object.name,
+                 scene=context.scene.name, base=get_rot_quat(pb), t0=time.monotonic())
+    bpy.app.timers.register(_flex_tick, first_interval=0.0)
+    return True
+
+
+def _flex_tick():
+    try:
+        scene = bpy.data.scenes.get(_FLEX.get("scene", ""))
+        mesh = bpy.data.objects.get(_FLEX.get("mesh", ""))
+        arm, pb = _flex_bone()
+        if scene is None or mesh is None or pb is None:
+            _FLEX.clear()
+            return None
+        s = scene.maya_wp
+        vg = mesh.vertex_groups.active
+        if s.flex_follow and vg is not None and vg.name != pb.name and vg.name in arm.pose.bones:
+            set_rot_quat(pb, _FLEX["base"])
+            pb = arm.pose.bones[vg.name]
+            _FLEX.update(bone=pb.name, base=get_rot_quat(pb))
+        phase = 2.0 * math.pi * (time.monotonic() - _FLEX["t0"]) / s.flex_period
+        if s.flex_mode == "ONE":
+            angle = s.flex_angle * (0.5 - 0.5 * math.cos(phase))
+        else:
+            angle = s.flex_angle * math.sin(phase)
+        set_rot_quat(pb, _FLEX["base"] @ Quaternion(AXIS_VEC[s.test_axis], angle))
+        _redraw_views()
+        return 1.0 / 30.0
+    except Exception:
+        _FLEX.clear()
+        return None
+
+
 class MAYAWP_Settings(bpy.types.PropertyGroup):
     operation: EnumProperty(name="Paint Operation", items=OPERATIONS, default="REPLACE", update=_upd_brush)
     value: FloatProperty(name="Value", min=0.0, max=1.0, default=1.0, precision=3, update=_upd_params)
@@ -377,6 +517,26 @@ class MAYAWP_Settings(bpy.types.PropertyGroup):
     hierarchy: BoolProperty(name="Hierarchy", default=True, description="ボーン階層順でツリー表示")
     prune_threshold: FloatProperty(name="Prune Below", min=0.0, max=1.0, default=0.01, precision=3)
     max_influences: IntProperty(name="Max Influences", min=1, max=32, default=4)
+
+    # --- Pose Test -------------------------------------------------------
+    test_axis: EnumProperty(name="Axis", items=AXES, default="X",
+                            description="テスト回転 / 自動スイングの軸 (ボーンのローカル軸)")
+    flex_angle: FloatProperty(name="Angle", default=math.radians(90), min=0.0, max=math.radians(180),
+                              subtype="ANGLE", description="自動スイングの角度")
+    flex_period: FloatProperty(name="Period", default=2.0, min=0.2, max=20.0, unit="TIME_ABSOLUTE",
+                               description="自動スイング 1 往復の秒数")
+    flex_mode: EnumProperty(name="Swing", items=[
+        ("ONE", "0 → Angle", "ヒジやヒザのように片側に曲げる"),
+        ("BOTH", "± Angle", "両側に振る (肩, 首など)"),
+    ], default="ONE")
+    flex_follow: BoolProperty(name="Follow Active Influence", default=True,
+                              description="インフルエンスを切り替えたらスイングするボーンも切り替える")
+    test_rot_x: FloatProperty(name="X", subtype="ANGLE", get=lambda s: _test_rot_get(0),
+                              set=lambda s, v: _test_rot_set(0, v), soft_min=-math.pi, soft_max=math.pi)
+    test_rot_y: FloatProperty(name="Y", subtype="ANGLE", get=lambda s: _test_rot_get(1),
+                              set=lambda s, v: _test_rot_set(1, v), soft_min=-math.pi, soft_max=math.pi)
+    test_rot_z: FloatProperty(name="Z", subtype="ANGLE", get=lambda s: _test_rot_get(2),
+                              set=lambda s, v: _test_rot_set(2, v), soft_min=-math.pi, soft_max=math.pi)
 
 
 # インフルエンスリスト用のアクティブインデックス (選択時にボーンも同期)
@@ -895,6 +1055,112 @@ class MAYAWP_OT_paste_weights(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class MAYAWP_OT_test_rotate(bpy.types.Operator):
+    """アクティブなインフルエンスのボーンをマウスで回してウェイトを確認 (X/Y/Z で軸切替, Ctrl で 5° スナップ)"""
+    bl_idname = "maya_wp.test_rotate"
+    bl_label = "Test Rotate Bone"
+    bl_options = {"REGISTER", "BLOCKING"}
+
+    @classmethod
+    def poll(cls, context):
+        return _mesh_poll(context) and active_pose_bone(context)[1] is not None
+
+    def invoke(self, context, event):
+        if _FLEX:
+            flex_stop()
+        _arm, pb = active_pose_bone(context)
+        self.bone = pb.name
+        self.start_q = get_rot_quat(pb)
+        self.start_x = event.mouse_x
+        self.axis = context.scene.maya_wp.test_axis
+        self.angle = 0.0
+        self._header(context)
+        context.window_manager.modal_handler_add(self)
+        return {"RUNNING_MODAL"}
+
+    def _pb(self, context):
+        arm = find_armature(context.active_object)
+        return arm.pose.bones.get(self.bone) if arm else None
+
+    def _apply(self, context):
+        pb = self._pb(context)
+        if pb is not None:
+            set_rot_quat(pb, self.start_q @ Quaternion(AXIS_VEC[self.axis], self.angle))
+
+    def _header(self, context):
+        context.area.header_text_set(
+            f"Test Rotate [{self.bone}]  軸: {self.axis}  角度: {math.degrees(self.angle):.1f}°"
+            "   (左右ドラッグ / X Y Z: 軸 / Ctrl: 5°スナップ / クリック・Enter: 確定 / 右クリック・Esc: 戻す)")
+
+    def modal(self, context, event):
+        if event.type in {"ESC", "RIGHTMOUSE"} and event.value == "PRESS":
+            self.angle = 0.0
+            self._apply(context)
+            context.area.header_text_set(None)
+            return {"CANCELLED"}
+        if event.type in {"LEFTMOUSE", "RET", "NUMPAD_ENTER", "SPACE"} and event.value == "PRESS":
+            context.area.header_text_set(None)
+            return {"FINISHED"}
+        if event.type in {"X", "Y", "Z"} and event.value == "PRESS":
+            self.axis = event.type
+            context.scene.maya_wp.test_axis = event.type
+        if event.type in {"MOUSEMOVE", "X", "Y", "Z", "LEFT_CTRL", "RIGHT_CTRL"}:
+            angle = (event.mouse_x - self.start_x) * 0.01
+            if event.ctrl:
+                step = math.radians(5)
+                angle = round(angle / step) * step
+            self.angle = angle
+            self._apply(context)
+            self._header(context)
+            context.area.tag_redraw()
+        return {"RUNNING_MODAL"}
+
+
+class MAYAWP_OT_reset_pose(bpy.types.Operator):
+    """テスト用に回したボーンを元に戻す"""
+    bl_idname = "maya_wp.reset_pose"
+    bl_label = "Reset Pose"
+    bl_options = {"REGISTER"}
+    all_bones: BoolProperty(name="All Bones", default=False)
+
+    @classmethod
+    def poll(cls, context):
+        return _mesh_poll(context) and find_armature(context.active_object) is not None
+
+    def execute(self, context):
+        flex_stop()
+        arm, pb = active_pose_bone(context)
+        bones = list(arm.pose.bones) if self.all_bones else ([pb] if pb else [])
+        for b in bones:
+            b.rotation_quaternion = (1, 0, 0, 0)
+            b.rotation_euler = (0, 0, 0)
+            b.rotation_axis_angle = (0, 0, 1, 0)
+            if self.all_bones:
+                b.location = (0, 0, 0)
+                b.scale = (1, 1, 1)
+        _redraw_views()
+        return {"FINISHED"}
+
+
+class MAYAWP_OT_flex(bpy.types.Operator):
+    """自動スイング: アクティブなボーンを往復させながら塗れる (もう一度押すと停止して元に戻す)"""
+    bl_idname = "maya_wp.flex"
+    bl_label = "Auto Swing"
+    bl_options = {"REGISTER"}
+
+    @classmethod
+    def poll(cls, context):
+        return bool(_FLEX) or (_mesh_poll(context) and active_pose_bone(context)[1] is not None)
+
+    def execute(self, context):
+        if _FLEX:
+            flex_stop()
+        elif not flex_start(context):
+            self.report({"WARNING"}, "アクティブなインフルエンスに対応するボーンがありません")
+            return {"CANCELLED"}
+        return {"FINISHED"}
+
+
 # ---------------------------------------------------------------------------
 # UI
 # ---------------------------------------------------------------------------
@@ -980,6 +1246,39 @@ class MAYAWP_PT_main(bpy.types.Panel):
         row.prop(me, "use_paint_mask", text="Face Mask", toggle=True)
         row = box.row(align=True)
         row.prop(me, "use_mirror_x", text="Mirror X", toggle=True)
+
+        # --- Pose Test -----------------------------------------------------
+        arm, pb = active_pose_bone(context)
+        box = layout.box()
+        box.label(text="Pose Test", icon="POSE_HLT")
+        if arm is None:
+            box.label(text="Armature がありません", icon="INFO")
+            return
+        box.row().prop(arm.data, "pose_position", expand=True)
+        if pb is None:
+            box.label(text="アクティブなインフルエンスにボーンがありません", icon="INFO")
+        else:
+            box.label(text=pb.name, icon="BONE_DATA")
+            col = box.column(align=True)
+            col.prop(s, "test_rot_x", text="Rotate X")
+            col.prop(s, "test_rot_y", text="Rotate Y")
+            col.prop(s, "test_rot_z", text="Rotate Z")
+            row = box.row(align=True)
+            row.operator("maya_wp.test_rotate", text="Drag Rotate (R)", icon="ORIENTATION_GIMBAL")
+            row.operator("maya_wp.reset_pose", text="", icon="LOOP_BACK").all_bones = False
+        box.operator("maya_wp.reset_pose", text="Reset All Bones (Alt+R)", icon="ARMATURE_DATA").all_bones = True
+
+        sub = box.box()
+        swinging = bool(_FLEX)
+        sub.label(text="Auto Swing (Ctrl+R)", icon="ANIM")
+        sub.row(align=True).prop(s, "test_axis", expand=True)
+        sub.row(align=True).prop(s, "flex_mode", expand=True)
+        row = sub.row(align=True)
+        row.prop(s, "flex_angle")
+        row.prop(s, "flex_period")
+        sub.prop(s, "flex_follow")
+        sub.operator("maya_wp.flex", text="Stop Swing" if swinging else "Start Swing",
+                     icon="PAUSE" if swinging else "PLAY", depress=swinging)
 
 
 class MAYAWP_PT_tools(bpy.types.Panel):
@@ -1112,6 +1411,9 @@ classes = (
     MAYAWP_OT_hammer,
     MAYAWP_OT_copy_weights,
     MAYAWP_OT_paste_weights,
+    MAYAWP_OT_test_rotate,
+    MAYAWP_OT_reset_pose,
+    MAYAWP_OT_flex,
     MAYAWP_PT_main,
     MAYAWP_PT_tools,
     MAYAWP_PT_vertex_weights,
@@ -1146,6 +1448,23 @@ def _register_keymaps():
     kmi.properties.name = MAYAWP_MT_pie.bl_idname
     _keymaps.append((km, kmi))
 
+    kmi = km.keymap_items.new("maya_wp.test_rotate", "R", "PRESS")
+    _keymaps.append((km, kmi))
+
+    kmi = km.keymap_items.new("maya_wp.reset_pose", "R", "PRESS", alt=True)
+    kmi.properties.all_bones = True
+    _keymaps.append((km, kmi))
+
+    kmi = km.keymap_items.new("maya_wp.flex", "R", "PRESS", ctrl=True)
+    _keymaps.append((km, kmi))
+
+
+@bpy.app.handlers.persistent
+def _on_load_pre(*_args):
+    if bpy.app.timers.is_registered(_flex_tick):
+        bpy.app.timers.unregister(_flex_tick)
+    _FLEX.clear()
+
 
 def register():
     for cls in classes:
@@ -1154,10 +1473,14 @@ def register():
     bpy.types.Object.maya_wp_active_index = IntProperty(
         name="Active Influence", get=_get_active_index, set=_set_active_index)
     bpy.types.VIEW3D_MT_object.append(_draw_object_menu)
+    bpy.app.handlers.load_pre.append(_on_load_pre)
     _register_keymaps()
 
 
 def unregister():
+    flex_stop()
+    if _on_load_pre in bpy.app.handlers.load_pre:
+        bpy.app.handlers.load_pre.remove(_on_load_pre)
     for km, kmi in _keymaps:
         try:
             km.keymap_items.remove(kmi)
