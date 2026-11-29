@@ -12,7 +12,7 @@ flower_v008.blend 用 妖精リグ + 胃袋の膨張・収縮 セットアップ
     (胃袋に絡む蔓も同じスライダーに追従。値 0 なら元と完全に同じ形)
 
 fairy_rig:
-  root (口の底の穴)
+  root (腰。全体を腰基準で動かす) / tail_start (口の底の穴 = 尾の始まり)
    ├ tail_ctrl.01〜18 : 蛇部分のコントローラー (穴から境目まで等間隔) (NURBS + Spline IK, 骨 40 本, 移動のみ)
    └ torso → hips → spine → spine.001 → chest → neck → head  (尾とは独立)
                                          chest → shoulder → 腕 (IK/FK 切替) → 指
@@ -109,6 +109,12 @@ def wgt_circle(name, r, seg=32):
     return _wire(name, vs, [(i, (i + 1) % seg) for i in range(seg)])
 
 
+def wgt_square(name, r):
+    """ボーンの軸 (Y) に垂直な四角 (root 用)"""
+    vs = [(-r, 0, -r), (r, 0, -r), (r, 0, r), (-r, 0, r)]
+    return _wire(name, vs, [(0, 1), (1, 2), (2, 3), (3, 0)])
+
+
 def wgt_box(name, sx, sy, sz, y0=0.0):
     vs = [(x * sx, y0 + y * sy, z * sz) for x in (-1, 1) for y in (0, 1) for z in (-1, 1)]
     es = [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7),
@@ -185,14 +191,16 @@ def mesh_center_near(verts, x, y, r=0.005, z_hint=None):
 def build_fairy():
     fairy = obj('fairy_geo')
     fverts = [fairy.matrix_world @ v.co for v in fairy.data.vertices]
-    rig = Rig('fairy_rig', (0, Y, HOLE_Z))
+    rig = Rig('fairy_rig', (0, Y, HIP_Z))      # 原点は腰
     arm = rig.o
     set_active(arm)
     mode('EDIT')
 
     # --- root と蛇部分
-    rig.bone('root', (0, Y, HOLE_Z), (0, Y, HOLE_Z + 0.25), coll='Root')
-    rig.bone('DEF-tail_base', (0, Y, HOLE_Z), (0, Y, HOLE_Z - 0.3), parent='root',
+    # root は腰 (全体を腰基準で動かす)。尾の始まり (穴) は tail_start
+    rig.bone('root', (0, Y, HIP_Z), (0, Y, HIP_Z + 0.3), coll='Root')
+    rig.bone('tail_start', (0, Y, HOLE_Z), (0, Y, HOLE_Z + 0.12), parent='root', coll='Tail')
+    rig.bone('DEF-tail_base', (0, Y, HOLE_Z), (0, Y, HOLE_Z - 0.3), parent='tail_start',
              deform=True, coll='Deform')
     tail = []
     prev = 'root'
@@ -232,7 +240,7 @@ def build_fairy():
         rig.bone(n, (0, Y, z), (0, Y, z + 0.12), parent='root', coll='Tail')
         ctrl_names.append((n, z))
     # カーブの点: 両端は 2 点ずつ (穴からまっすぐ出て、上半身の向きにまっすぐ入る)
-    curve_pts = ([('root', HOLE_Z), ('root', HOLE_Z + END_TAN)] + ctrl_names +
+    curve_pts = ([('tail_start', HOLE_Z), ('tail_start', HOLE_Z + END_TAN)] + ctrl_names +
                  [('torso', HIP_Z - END_TAN), ('torso', HIP_Z)])
 
     # --- 体幹 (deform ボーンをそのまま FK コントローラーとして使う)
@@ -411,7 +419,8 @@ def build_fairy():
             v.targets[0].data_path = f'pose.bones["hand_ik.{s}"]["IK_FK"]'
 
     # ---------------- 形状と色
-    rig.shape('root', wgt_circle('root', 0.30), COL_CENTER)
+    rig.shape('root', wgt_square('root', 0.32), COL_CENTER)
+    rig.shape('tail_start', wgt_circle('tail_start', 0.17), COL_TAIL)
     rig.shape('torso', wgt_circle('torso', 0.20), COL_CENTER)
     for n, z in ctrl_names:
         rig.shape(n, wgt_circle('tail_ctrl', 0.13), COL_TAIL)
