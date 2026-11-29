@@ -29,13 +29,15 @@ blender -b bug_v014.blend --python rig_bug.py -- bug_v014_rig.blend
 | `foot_ik` `knee_pole` | （追加） | 脚の IK（足首の位置と向き / ひざの向き） |
 | `hand_ik` `elbow_pole` | （追加） | 腕の IK（手首の位置と向き / ひじの向き） |
 | `antenna.01〜10` | antena1〜10_bone | 触角。`antenna.01`（根元）を回すと全体がぐねりと曲がる |
-| `wing` | wing_bone | 翅（X 回転 = 羽ばたき、Y 回転 = ひねり） |
+| `wing_root` | （追加） | 翅の付け根。回すと翅全体が動く（X 回転 = 羽ばたき、Y 回転 = ひねり） |
+| `wing_tip` | （追加） | 翅の先端。動かす・回すと翅がしなる |
+| `wing` | wing_bone | 翅の変形用 B-Bone（自動で動くので直接は回さない） |
 | `proboscis_base` | （追加） | 口の付け根。回すと口全体の向きが変わる |
 | `proboscis_uncoil` | （追加） | ほどくスライダー（口の前の小さい骨）。G → Y で 0〜0.05 動かすと根元から順にほどけて伸びる |
 | `proboscis_bend.01〜04` | （追加） | 口を 4 区間に分けた曲げ。X 回転 = 巻く向きに曲げる、Z 回転 = 横に曲げる |
 | `proboscis.01〜51` | （追加） | 口の変形用。全部同じ長さの B-Bone（ドライバーで動くので直接は回さない） |
 
-左右とも `.L` / `.R` 付き。ボーンコレクション：`Root` `Torso` `Arms FK` `Fingers` `Legs FK` `IK` `Antennae` `Wings` `Proboscis` `Proboscis Deform`。
+左右とも `.L` / `.R` 付き。ボーンコレクション：`Root` `Torso` `Arms FK` `Fingers` `Legs FK` `IK` `Antennae` `Wings` `Wings Deform` `Proboscis` `Proboscis Deform`。
 
 - **IK / FK の切り替え**：`foot_ik.L` などを選び、N パネル →「アイテム」→「プロパティ」の `ik_fk`（1 = IK、0 = FK）
 
@@ -47,6 +49,15 @@ blender -b bug_v014.blend --python rig_bug.py -- bug_v014_rig.blend
 - ひねり（Y 回転）は先の骨には伝えません
 - `antenna.02〜10` を 1 本ずつ回すと、その曲げが上乗せされます（S 字などに）
 - 触角の骨は 6 分割の B-Bone なので、骨のつなぎ目でも折れません
+
+## 翅（しなり）
+- **羽ばたき**：`wing_root.L` / `.R` を回す（X 回転 = 上下に羽ばたく、Y 回転 = 翅全体のひねり）
+- **しなり**：`wing_tip.L` / `.R` を G で動かすと、翅が先端に引っぱられて弓なりにしなる（付け根の向きはそのまま、先端ほど大きく曲がる）。翅の長さは変わらない
+  - 羽ばたきの動きに少し遅れて `wing_tip` を動かすと、空気を受けてしなる感じになります
+- **先端の向き**：`wing_tip` を R → X / Z で回すと、先端側だけが反る
+- **先端のひねり**：`wing_tip` を R → Y で回すと、付け根から先端へだんだんひねれる
+- **しくみ**：`wing` は 12 分割の B-Bone。付け根側のハンドル = `wing_root`、先端側のハンドル = 内部用の `MCH-wing_end`（`wing_tip` の子、非表示）。`wing` は `wing_tip` の方を向き（Damped Track）、`MCH-wing_end` はその傾きの 2 倍だけ向きを変えるので、先端を動かすと S 字ではなく円弧に曲がります。先端のひねりはドライバーで B-Bone の Roll Out に入れています
+- `wing` の骨は、方向と付け根はそのままで、翅の先端まで届く長さに延ばしました（翅全体を B-Bone が受け持つため）
 
 ## 口（ほどいて伸ばす）
 - **ほどく**：`proboscis_uncoil` を選んで G → Y。0 で元の巻いた形、0.05 で伸びきる（それ以上・横には動かない）。キーを打てばアニメーションになります

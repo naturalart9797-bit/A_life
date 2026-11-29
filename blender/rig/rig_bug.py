@@ -73,7 +73,9 @@ COLLECTIONS = {
     "Legs FK": LEG_DEF,
     "IK": ["hand_ik", "elbow_pole", "foot_ik", "knee_pole"],
     "Antennae": ANTENNA,
-    "Wings": ["wing"],
+    "Wings": ["wing_root", "wing_tip"],
+    "Wings Deform": ["wing"],
+    "Wings MCH": ["MCH-wing_end"],
 }
 
 # 体のメッシュに効かせる骨 (自動ウェイトの対象)
@@ -243,6 +245,45 @@ for s, sgn in (("L", 1), ("R", -1)):
     n = n if n.y >= 0 else -n           # 背中側 (+Y) を向く
     eb["wing." + s].align_roll(n)
 
+# 翅のコントローラー
+#   wing_root : 付け根。回すと翅全体が羽ばたく・ひねる
+#   wing_tip  : 先端。動かすと翅が先端に向かってしなり、回すと先端の向き (しなりの形) とひねりが変わる
+#   wing      : 変形用の B-Bone (付け根 → 先端の 2 つのハンドルで曲がる)
+WING_BBONE_SEGMENTS = 12
+for s, sgn in (("L", 1), ("R", -1)):
+    w = eb["wing." + s]
+    d = (w.tail - w.head).normalized()
+    # 骨の長さを翅の先端まで延ばす (方向・付け根・ロールはそのまま)
+    reach = max((wing_mesh.matrix_world @ v.co - w.head).dot(d)
+                for v in wing_mesh.data.vertices if v.co.x * sgn > 0)
+    roll = w.roll
+    w.tail = w.head + d * reach
+    w.roll = roll
+    root_b = eb.new("wing_root." + s)
+    root_b.head, root_b.tail = w.head.copy(), w.head + d * reach * 0.3
+    root_b.roll = roll
+    root_b.parent = w.parent
+    root_b.use_deform = False
+    tip_b = eb.new("wing_tip." + s)
+    tip_b.head, tip_b.tail = w.tail.copy(), w.tail + d * reach * 0.2
+    tip_b.roll = roll
+    tip_b.parent = root_b
+    tip_b.use_deform = False
+    # 先端側のハンドル (内部用): wing_tip の子。翅の傾きの 2 倍だけ向きを変えて、
+    # 先端を動かしたときに翅が S 字でなく弓なり (円弧) にしなるようにする
+    end_b = eb.new("MCH-wing_end." + s)
+    end_b.head, end_b.tail = tip_b.head.copy(), tip_b.head + d * reach * 0.1
+    end_b.roll = roll
+    end_b.parent = tip_b
+    end_b.use_deform = False
+    w.parent = root_b
+    w.use_connect = False
+    w.bbone_segments = WING_BBONE_SEGMENTS
+    w.bbone_handle_type_start = "TANGENT"
+    w.bbone_custom_handle_start = root_b
+    w.bbone_handle_type_end = "TANGENT"
+    w.bbone_custom_handle_end = end_b
+
 bpy.ops.object.mode_set(mode="POSE")
 
 # ---------------------------------------------------------------------------
@@ -256,6 +297,7 @@ for cname, names in COLLECTIONS.items():
     for n in names:
         for full in ([n] if n in data.bones else [f"{n}.{s}" for s in SIDES]):
             coll.assign(data.bones[full])
+data.collections["Wings MCH"].is_visible = False
 left = [b.name for b in data.bones if not b.collections]
 assert not left, f"コレクション未割当: {left}"
 data.display_type = "OCTAHEDRAL"
@@ -354,6 +396,34 @@ for s in SIDES:
         cr.use_y = False
         cr.mix_mode = "BEFORE"
         cr.owner_space = cr.target_space = "LOCAL"
+
+# 翅: wing は wing_tip の方を向く (長さは変わらない)。wing_tip の Y 回転で先端側がひねれる
+for s in SIDES:
+    w = pb["wing." + s]
+    dt = w.constraints.new("DAMPED_TRACK")
+    dt.name = "Track Tip"
+    dt.target, dt.subtarget = arm, "wing_tip." + s
+    d = w.driver_add("bbone_rollout").driver
+    d.type = "SUM"
+    v = d.variables.new()
+    v.name = "twist"
+    v.type = "TRANSFORMS"
+    v.targets[0].id = arm
+    v.targets[0].bone_target = "wing_tip." + s
+    v.targets[0].transform_type = "ROT_Y"
+    v.targets[0].rotation_mode = "SWING_TWIST_Y"
+    v.targets[0].transform_space = "LOCAL_SPACE"
+    for _ in range(2):          # 翅の傾き (wing の回転) を 2 回上乗せ = 2 倍
+        cr = pb["MCH-wing_end." + s].constraints.new("COPY_ROTATION")
+        cr.name = "Double Bend"
+        cr.target, cr.subtarget = arm, "wing." + s
+        cr.mix_mode = "BEFORE"
+        cr.owner_space = cr.target_space = "LOCAL"
+    w.lock_location = (True, True, True)
+    w.lock_rotation = (True, True, True)
+    w.lock_rotation_w = True
+    pb["wing_root." + s].lock_location = (True, True, True)
+    pb["wing_tip." + s].lock_scale = (True, True, True)
 
 # 体幹・手足の骨は移動ロック (connect されていない子も回転で動かす)
 for n in CENTER[1:] + [f"{b}.{s}" for b in ("upper_arm", "forearm", "hand", "shin", "foot", "toe")
