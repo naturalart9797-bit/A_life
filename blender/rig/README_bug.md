@@ -28,7 +28,7 @@ blender -b bug_v014.blend --python rig_bug.py -- bug_v014_rig.blend
 | `thigh` `shin` `foot` `toe` | leg_bone / knee_bone / ankle_bone / toe_bone | 脚 FK |
 | `foot_ik` `knee_pole` | （追加） | 脚の IK（足首の位置と向き / ひざの向き） |
 | `hand_ik` `elbow_pole` | （追加） | 腕の IK（手首の位置と向き / ひじの向き） |
-| `antenna.01〜10` | antena1〜10_bone | 触角 |
+| `antenna.01〜10` | antena1〜10_bone | 触角。`antenna.01`（根元）を回すと全体がぐねりと曲がる |
 | `wing` | wing_bone | 翅（X 回転 = 羽ばたき、Y 回転 = ひねり） |
 | `proboscis_base` | （追加） | 口の付け根。回すと口全体の向きが変わる |
 | `proboscis_uncoil` | （追加） | ほどくスライダー（口の前の小さい骨）。G → Y で 0〜0.05 動かすと根元から順にほどけて伸びる |
@@ -38,6 +38,15 @@ blender -b bug_v014.blend --python rig_bug.py -- bug_v014_rig.blend
 左右とも `.L` / `.R` 付き。ボーンコレクション：`Root` `Torso` `Arms FK` `Fingers` `Legs FK` `IK` `Antennae` `Wings` `Proboscis` `Proboscis Deform`。
 
 - **IK / FK の切り替え**：`foot_ik.L` などを選び、N パネル →「アイテム」→「プロパティ」の `ik_fk`（1 = IK、0 = FK）
+
+## 触角（ぐねりと曲げる）
+- `antenna.01.L` / `.R`（根元）を R で回すと、`antenna.02〜10` も同じ角度ずつ回るので、触角全体がなめらかにぐねりと曲がります
+  - X 回転：前後に巻く・反らす（+ で伸びる向き、− で後ろへ巻く）
+  - Z 回転：横に曲がる
+  - 根元を 10° 回すと先端までで約 100° 曲がります
+- ひねり（Y 回転）は先の骨には伝えません
+- `antenna.02〜10` を 1 本ずつ回すと、その曲げが上乗せされます（S 字などに）
+- 触角の骨は 6 分割の B-Bone なので、骨のつなぎ目でも折れません
 
 ## 口（ほどいて伸ばす）
 - **ほどく**：`proboscis_uncoil` を選んで G → Y。0 で元の巻いた形、0.05 で伸びきる（それ以上・横には動かない）。キーを打てばアニメーションになります

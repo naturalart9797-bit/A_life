@@ -338,6 +338,23 @@ for s in SIDES:
         p.lock_rotation_w = True
         p.lock_scale = (True, True, True)
 
+# 触角: 根元 (antenna.01) を回すと、先の骨も同じだけずつ回って全体がぐねりと曲がる
+#   X 回転 = 巻く向き、Z 回転 = 横。ひねり (Y) は伝えない
+#   先の骨は Copy Rotation (Before) なので、1 本ずつ回して上乗せもできる
+ANTENNA_BBONE_SEGMENTS = 6
+for s in SIDES:
+    for i, n in enumerate(ANTENNA):
+        name = f"{n}.{s}"
+        data.bones[name].bbone_segments = ANTENNA_BBONE_SEGMENTS
+        if i == 0:
+            continue
+        cr = pb[name].constraints.new("COPY_ROTATION")
+        cr.name = "Follow Root"
+        cr.target, cr.subtarget = arm, f"{ANTENNA[0]}.{s}"
+        cr.use_y = False
+        cr.mix_mode = "BEFORE"
+        cr.owner_space = cr.target_space = "LOCAL"
+
 # 体幹・手足の骨は移動ロック (connect されていない子も回転で動かす)
 for n in CENTER[1:] + [f"{b}.{s}" for b in ("upper_arm", "forearm", "hand", "shin", "foot", "toe")
                        + tuple(FINGERS) + tuple(ANTENNA) for s in SIDES]:
