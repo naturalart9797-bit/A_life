@@ -1,10 +1,20 @@
 # bug_v014 リグ
 
-`bug_v014_rig.blend` は、`bug_v014.blend` に `rig_bug.py` を実行して作ったファイルです。
+`bug_v015_rig.blend`（最新）は、ウェイトを調整していただいた `bug_v015.blend` に `rig_bug_update.py` を実行したファイルです。
+`bug_v014_rig.blend` は、`bug_v014.blend` に `rig_bug.py` を実行して作ったファイルです（前の版）。
 
 ```
-blender -b bug_v014.blend --python rig_bug.py -- bug_v014_rig.blend
+blender -b bug_v014.blend --python rig_bug.py -- bug_v014_rig.blend          # リグを一から作る
+blender -b bug_v015.blend --python rig_bug_update.py -- bug_v015_rig.blend   # v015 の更新（ウェイトは残す）
 ```
+
+## v015 で変えたところ（`rig_bug_update.py`）
+- `body_geo` のウェイト：調整していただいた左側を右側へミラーコピーしました（`.L` ⇔ `.R` を入れ替え。中心線上の頂点は左の値を右にも入れて合計を元のまま）。左右対称のポーズで左右の形が同じになることを確認済み
+- **足の IK**：`foot_ik` を足の下に水平に置き直しました（つま先の付け根 → かかとの後ろ）。支点がつま先の付け根なので、R → X で回すと**つま先は地面に付いたまま、かかとだけ上がります**。Z 回転で足の向き、Y 回転で横の傾き。G で足全体を移動
+- **手の IK**：`hand_ik` を手首から体の外側へ向けて置き直しました（`hand` と重ならない）。手首の位置と向きの操作は今までどおり
+- **重なり**：翅と口の変形用の骨（`Wings Deform` `Proboscis Deform`）を初期状態で非表示にしました。ウェイトペイントで必要なときは、オブジェクトデータ →「ボーンコレクション」で目をオンにしてください
+- 内部用の骨 `MCH-foot_ik` `MCH-toe_pivot` `MCH-toe` `MCH-hand_ik` を追加（コレクション `IK MCH`、非表示）
+- v015 では `bug_rig` オブジェクトが (0.0025, 0, 0.122) 移動していたので、そのままにしています
 アドオンは不要です。
 
 画像は相対パス（`//../../texture/…`）のままなので、元ファイルと同じフォルダに置いてください。
@@ -26,8 +36,8 @@ blender -b bug_v014.blend --python rig_bug.py -- bug_v014_rig.blend
 | `clavicle` `upper_arm` `forearm` `hand` | shoulder / shoulder_bone / arm_bone / arm_bone.001 | 腕 FK |
 | `finger1.01〜03`（内側）`finger2.01〜03`（外側） | hand1a〜c / hand2a〜c | 指 FK |
 | `thigh` `shin` `foot` `toe` | leg_bone / knee_bone / ankle_bone / toe_bone | 脚 FK |
-| `foot_ik` `knee_pole` | （追加） | 脚の IK（足首の位置と向き / ひざの向き） |
-| `hand_ik` `elbow_pole` | （追加） | 腕の IK（手首の位置と向き / ひじの向き） |
+| `foot_ik` `knee_pole` | （追加） | 脚の IK。`foot_ik`（足の下の水平な骨）を X 回転 = かかとを上げる、G = 足の移動 / `knee_pole` = ひざの向き |
+| `hand_ik` `elbow_pole` | （追加） | 腕の IK。`hand_ik`（手首から外へ出た骨）= 手首の位置と向き / `elbow_pole` = ひじの向き |
 | `antenna.01〜10` | antena1〜10_bone | 触角。`antenna.01`（根元）を回すと全体がぐねりと曲がる |
 | `wing_root` | （追加） | 翅の付け根。回すと翅全体が動く（X 回転 = 羽ばたき、Y 回転 = ひねり） |
 | `wing_tip` | （追加） | 翅の先端。動かす・回すと翅がしなる |
@@ -37,7 +47,7 @@ blender -b bug_v014.blend --python rig_bug.py -- bug_v014_rig.blend
 | `proboscis_bend.01〜04` | （追加） | 口を 4 区間に分けた曲げ。X 回転 = 巻く向きに曲げる、Z 回転 = 横に曲げる |
 | `proboscis.01〜51` | （追加） | 口の変形用。全部同じ長さの B-Bone（ドライバーで動くので直接は回さない） |
 
-左右とも `.L` / `.R` 付き。ボーンコレクション：`Root` `Torso` `Arms FK` `Fingers` `Legs FK` `IK` `Antennae` `Wings` `Wings Deform` `Proboscis` `Proboscis Deform`。
+左右とも `.L` / `.R` 付き。ボーンコレクション：`Root` `Torso` `Arms FK` `Fingers` `Legs FK` `IK` `Antennae` `Wings` `Wings Deform`（非表示） `Proboscis` `Proboscis Deform`（非表示）。内部用の `Wings MCH` `IK MCH` も非表示。
 
 - **ポーズのリセット**：ポーズモードで A（全選択）→ Alt+G / Alt+R / Alt+S、またはメニュー「ポーズ → トランスフォームをクリア → すべて」。「ユーザー トランスフォームをクリア」はキーを打った後は、キーの値に戻ります（キーが無ければレストポーズ）
   - 元ファイルの空のアクション `ArmatureAction` が割り当たっていて「ユーザー トランスフォームをクリア」が効かなかったので、割り当てを外して削除しました
@@ -75,4 +85,4 @@ blender -b bug_v014.blend --python rig_bug.py -- bug_v014_rig.blend
 - `antena_geo`：触角の骨に沿って隣どうしでブレンド
 - `eye_geo`：`head` に 100%
 - `straw_geo`：`proboscis.01〜51` に、筒に沿った位置で 1 本ずつ 100%（B-Bone どうしがなめらかにつなぐ）
-- 自動ウェイトなので、ももの付け根など大きく曲げる所はウェイトペイントで整えてください。`rig_bug.py` を再実行するとウェイトは上書きされます
+- v015 からは、調整していただいた左側のウェイトを右へミラーしたものです。`rig_bug.py` を再実行するとウェイトは自動ウェイトで上書きされるので、v015 以降は `rig_bug_update.py` を使ってください（左 → 右のミラーだけ行います）
