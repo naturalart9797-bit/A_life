@@ -26,7 +26,7 @@ Blender 4.2 以降 (5.0 で動作確認) 対応。
 | (Opacity 調整) | **Ctrl+B** を押しながらドラッグ |
 | U マーキングメニュー | **U** でパイメニュー (操作切替 / Value 0, 0.5, 1 / Flood) |
 | インフルエンスの選択 | リストでクリック (ボーンも同時に選択) / **Ctrl+Shift+クリック** でカーソル下の最大インフルエンス |
-| Color Ramp / Grayscale 表示 | Display: Blender / Grayscale / Color Ramp |
+| Color Ramp 表示 | 常に Maya 風カラーランプ (0=黒 → 青 → 緑 → 黄 → 赤, **完全な 1.0 だけ白**) |
 | Mirror Skin Weights | Mirror Skin Weights (X, 左右名入替) |
 | Prune Small Weights | Prune (しきい値指定) |
 | Normalize Weights | Normalize Weights |
@@ -50,6 +50,6 @@ Blender 4.2 以降 (5.0 で動作確認) 対応。
 | Pose / Rest Position | ポーズ状態と初期状態を切り替えて比較 |
 
 ## 注意
-- Display の Grayscale / Color Ramp は Blender のプリファレンス「ウェイトのカラーレンジ」を書き換えます。元に戻すには **Blender** を選んでください。
+- カラーランプは Blender のプリファレンス「ウェイトのカラーレンジ」を書き換えて表示しています。アドオンを無効にすると Blender 標準の色に戻ります。
 - Flood / Hammer / Copy / Paste で頂点を限定したいときは, ウェイトペイントの **頂点マスク** か編集モードで頂点を選択してください。
 - ペイント中 (ブラシのストローク) の正規化は Blender 標準の「自動正規化」が担当します (ロックされたグループは変化しません)。

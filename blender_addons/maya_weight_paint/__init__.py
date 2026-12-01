@@ -10,14 +10,14 @@ Maya の "Paint Skin Weights Tool" に近い操作感を Blender のウェイト
 - B + ドラッグでブラシサイズ, Shift+B + ドラッグで Value (Maya と同じ感覚)
 - U キーでマーキングメニュー風パイメニュー
 - Ctrl+Shift+クリックでカーソル下の頂点の最大インフルエンスを選択
-- グレースケール / Maya カラーランプ表示
+- Maya カラーランプ表示 (1.0 は白)
 - Mirror / Prune / Normalize / Hammer / Copy & Paste Vertex Weights
 """
 
 bl_info = {
     "name": "Maya-style Weight Paint",
     "author": "A_life",
-    "version": (1, 1, 0),
+    "version": (1, 2, 0),
     "blender": (4, 0, 0),
     "location": "3D Viewport > Sidebar (N) > Maya Weights",
     "description": "Maya の Paint Skin Weights Tool 風 UI と操作をウェイトペイントに追加",
@@ -296,12 +296,6 @@ PROFILES = [
 ]
 PROFILE_TO_PRESET = {"GAUSSIAN": "SMOOTH", "SOFT": "SPHERE", "SOLID": "CONSTANT"}
 
-COLOR_MODES = [
-    ("BLENDER", "Blender", "Blender 標準のカラー"),
-    ("GRAY", "Grayscale", "Maya の白黒表示 (白=1, 黒=0)"),
-    ("RAMP", "Color Ramp", "Maya のカラーランプ表示"),
-]
-
 
 def apply_brush_settings(context, switch_brush=True):
     """現在の Maya 設定を Blender のブラシへ反映する。"""
@@ -323,34 +317,33 @@ def apply_brush_settings(context, switch_brush=True):
     _set_falloff(brush, PROFILE_TO_PRESET[s.profile])
 
 
-def apply_color_mode(context, mode):
+# Maya 風カラーランプ: 0 = 黒 → 青 → 水色 → 緑 → 黄 → 赤, 完全な 1.0 だけ白
+COLOR_RAMP_STOPS = [
+    (0.0, (0.0, 0.0, 0.0, 1)),
+    (0.01, (0.0, 0.0, 0.6, 1)),
+    (0.25, (0.0, 0.6, 1.0, 1)),
+    (0.5, (0.0, 1.0, 0.0, 1)),
+    (0.75, (1.0, 1.0, 0.0, 1)),
+    (0.999, (1.0, 0.0, 0.0, 1)),
+    (1.0, (1.0, 1.0, 1.0, 1)),
+]
+
+
+def apply_color_ramp(context=None):
+    """ウェイト表示を Maya 風カラーランプにする (1.0 は白)。"""
+    context = context or bpy.context
     owner = _weight_ramp_owner(context)
     if owner is None:
         return
-    if mode == "BLENDER":
-        owner.use_weight_color_range = False
-        return
     owner.use_weight_color_range = True
     ramp = owner.weight_color_range
+    ramp.interpolation = "LINEAR"
     els = ramp.elements
     while len(els) > 1:
         els.remove(els[-1])
-    if mode == "GRAY":
-        stops = [(0.0, (0, 0, 0, 1)), (1.0, (1, 1, 1, 1))]
-    else:
-        stops = [
-            (0.0, (0.0, 0.0, 0.0, 1)),
-            (0.01, (0.0, 0.0, 0.6, 1)),
-            (0.25, (0.0, 0.6, 1.0, 1)),
-            (0.5, (0.0, 1.0, 0.0, 1)),
-            (0.75, (1.0, 1.0, 0.0, 1)),
-            (1.0, (1.0, 0.0, 0.0, 1)),
-        ]
-    els[0].position, els[0].color = stops[0]
-    for pos, col in stops[1:]:
-        e = els.new(pos)
-        e.color = col
-    ramp.interpolation = "LINEAR"
+    els[0].position, els[0].color = COLOR_RAMP_STOPS[0]
+    for pos, col in COLOR_RAMP_STOPS[1:]:
+        els.new(pos).color = col
 
 
 def _upd_brush(self, context):
@@ -359,10 +352,6 @@ def _upd_brush(self, context):
 
 def _upd_params(self, context):
     apply_brush_settings(context, switch_brush=False)
-
-
-def _upd_color(self, context):
-    apply_color_mode(context, self.color_mode)
 
 
 def _upd_zero(self, context):
@@ -510,7 +499,6 @@ class MAYAWP_Settings(bpy.types.PropertyGroup):
     value: FloatProperty(name="Value", min=0.0, max=1.0, default=1.0, precision=3, update=_upd_params)
     opacity: FloatProperty(name="Opacity", min=0.0, max=1.0, default=1.0, precision=3, update=_upd_params)
     profile: EnumProperty(name="Profile", items=PROFILES, default="GAUSSIAN", update=_upd_brush)
-    color_mode: EnumProperty(name="Display", items=COLOR_MODES, default="BLENDER", update=_upd_color)
     show_zero: BoolProperty(name="Show Zero Weights (Black)", default=False, update=_upd_zero)
     show_all_groups: BoolProperty(name="Show Non-Deform Groups", default=False,
                                   description="デフォームボーン以外の頂点グループも表示")
@@ -653,6 +641,7 @@ class MAYAWP_OT_enter(bpy.types.Operator):
         bpy.ops.object.mode_set(mode="WEIGHT_PAINT")
         ts = context.tool_settings
         ts.use_auto_normalize = True
+        apply_color_ramp(context)
         s = context.scene.maya_wp
         ts.vertex_group_user = "ACTIVE" if s.show_zero else "NONE"
         apply_brush_settings(context, switch_brush=True)
@@ -1237,7 +1226,6 @@ class MAYAWP_PT_main(bpy.types.Panel):
         # --- Display -------------------------------------------------------
         box = layout.box()
         box.label(text="Display", icon="HIDE_OFF")
-        box.row(align=True).prop(s, "color_mode", expand=True)
         box.prop(s, "show_zero")
         box.prop(context.tool_settings, "use_auto_normalize", text="Normalize Weights (Interactive)")
         me = obj.data
@@ -1459,6 +1447,14 @@ def _register_keymaps():
     _keymaps.append((km, kmi))
 
 
+def _apply_ramp_deferred():
+    try:
+        apply_color_ramp()
+    except Exception:
+        pass
+    return None
+
+
 @bpy.app.handlers.persistent
 def _on_load_pre(*_args):
     if bpy.app.timers.is_registered(_flex_tick):
@@ -1474,11 +1470,20 @@ def register():
         name="Active Influence", get=_get_active_index, set=_set_active_index)
     bpy.types.VIEW3D_MT_object.append(_draw_object_menu)
     bpy.app.handlers.load_pre.append(_on_load_pre)
+    bpy.app.timers.register(_apply_ramp_deferred, first_interval=0.1)
     _register_keymaps()
 
 
 def unregister():
     flex_stop()
+    if bpy.app.timers.is_registered(_apply_ramp_deferred):
+        bpy.app.timers.unregister(_apply_ramp_deferred)
+    try:
+        owner = _weight_ramp_owner(bpy.context)
+        if owner is not None:
+            owner.use_weight_color_range = False
+    except Exception:
+        pass
     if _on_load_pre in bpy.app.handlers.load_pre:
         bpy.app.handlers.load_pre.remove(_on_load_pre)
     for km, kmi in _keymaps:
