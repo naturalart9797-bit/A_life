@@ -110,6 +110,28 @@ def clean_weights(ob, arm, jump=0.3, rings=2, iters=6):
     return len(area), by
 
 
+def widen_waist(ob, lo=20.22, hi=20.40):
+    """腰 (hips) → 背骨 (spine) の切り替わりを lo〜hi の幅でなめらかに。
+    hips と spine だけでほぼできている頂点だけが対象 (ほかの骨のウェイトはそのまま)"""
+    names = {g.index: g.name for g in ob.vertex_groups}
+    hips, spine = ob.vertex_groups['hips'], ob.vertex_groups['spine']
+    n = 0
+    for v in ob.data.vertices:
+        p = ob.matrix_world @ v.co
+        if not (lo <= p.z <= hi) or abs(p.x) > 0.16:
+            continue
+        w = {names[g.group]: g.weight for g in v.groups}
+        hs = w.get('hips', 0) + w.get('spine', 0)
+        if hs < 0.9 * sum(w.values()):
+            continue
+        t = (p.z - lo) / (hi - lo)
+        t = t * t * (3 - 2 * t)
+        hips.add([v.index], hs * (1 - t), 'REPLACE')
+        spine.add([v.index], hs * t, 'REPLACE')
+        n += 1
+    return n
+
+
 def mirror_weights(ob):
     me = ob.data
     kd = kdtree.KDTree(len(me.vertices))
@@ -269,6 +291,7 @@ def main(out_path):
     weight_report(fairy, arm, 'before')
     n_area, by = clean_weights(fairy, arm)
     print(f'[v014] smoothed {n_area} verts around abrupt weight steps; steps near bones: {by}')
+    print(f'[v014] widened hips-spine blend on {widen_waist(fairy)} verts')
     n, miss = mirror_weights(fairy)
     print(f'[v014] mirrored weights to {n} right-side verts (unmatched {miss})')
     weight_report(fairy, arm, 'after')
