@@ -17,6 +17,11 @@ blender -b bug_v018_mirrored.blend --python rig_bug_update_v018.py -- bug_v018_r
 
 **左を調整したら**：`rig_bug_mirror.py` を実行すると、左のウェイトと骨の位置が右にコピーされます（塗り残し・はみ出しの掃除、腕・脚の IK のポール角度の計算し直しも行います）。
 
+## テクスチャが表示されないとき
+- 画像は .blend に入っておらず、`//../../texture/…`（.blend のフォルダの 2 つ上の `texture` フォルダ）を参照しています。**元の `bug_v014.blend` と同じフォルダに置いて開いてください**
+- **zip の中から直接開かないでください**。Windows の一時フォルダ（`AppData/Local/Temp`）に展開されて開かれ、画像のパスがそこを指したまま保存されてしまいます（v015〜v018 はこの状態でした。v018_rig で元の相対パスに戻しています）
+- パスがずれたときは `fix_texture_paths.py` で元に戻せます。Blender のメニュー「ファイル → 外部データ → 不明なファイルの検索」で `texture` フォルダを指定しても直ります
+
 ## v018 で変えたところ
 - **ウェイト**（`rig_bug_mirror.py`）：調整していただいた左（`chest` `spine.02` `clavicle.L` `neck` のあたり）を右へミラー。塗り残し・はみ出しはありませんでした
 - **背骨〜首の B-Bone**（`rig_bug_update_v018.py`）：`spine.01` `spine.02` `chest` `neck` を 8 分割の B-Bone にしました。骨を回すと、つなぎ目で折れずに背骨・首がなめらかに曲がります（ウェイトはそのまま）
