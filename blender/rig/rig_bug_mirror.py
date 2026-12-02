@@ -59,6 +59,18 @@ def flip_name(n):
 
 
 set_mode(arm, "OBJECT")
+# 中身が空のアクションが付いていると「ユーザートランスフォームをクリア」が効かなくなるので外す
+ad = arm.animation_data
+if ad and ad.action and not any(len(cb.fcurves) for layer in ad.action.layers
+                                for st in layer.strips for cb in st.channelbags):
+    log("removed empty action:", ad.action.name)
+    act = ad.action
+    ad.action = None
+    if act.users == 0:
+        bpy.data.actions.remove(act)
+saved_action = ad.action if ad else None
+if saved_action is not None:          # キーのあるアクションは、ポール角度の計算中だけ外す
+    ad.action = None
 bones = data.bones
 groups = body.vertex_groups
 verts = body.data.vertices
@@ -228,6 +240,8 @@ for s in ("L", "R"):
 # ---------------------------------------------------------------------------
 for ctrl in ("hand_ik", "foot_ik"):
     pb[ctrl + ".R"]["ik_fk"] = pb[ctrl + ".L"]["ik_fk"]
+if saved_action is not None:
+    arm.animation_data.action = saved_action
 bpy.context.view_layer.update()
 bpy.ops.object.mode_set(mode="OBJECT")
 

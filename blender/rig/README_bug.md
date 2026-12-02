@@ -1,6 +1,7 @@
 # bug_v014 リグ
 
-`bug_v018_rig.blend`（最新）は、左半身を調整していただいた `bug_v018.blend` に `rig_bug_mirror.py`（左 → 右）と `rig_bug_update_v018.py` を実行したファイルです。
+`bug_v019_rig2.blend`（最新）は、左半身を調整していただいた `bug_v019_rig.blend` に `rig_bug_mirror.py`（左 → 右）と `rig_bug_update_v019.py` を実行したファイルです。
+`bug_v018_rig.blend` は、左半身を調整していただいた `bug_v018.blend` に `rig_bug_mirror.py`（左 → 右）と `rig_bug_update_v018.py` を実行したファイルです。
 `bug_v017_rig.blend` は、`bug_v017.blend` に `rig_bug_mirror.py`（当時の名前は `rig_bug_update_v017.py`）を実行したファイルです。
 `bug_v016_rig.blend` は、`bug_v015_rig.blend` に `rig_bug_update_v016.py` を実行したファイルです。
 `bug_v015_rig.blend` は、ウェイトを調整していただいた `bug_v015.blend` に `rig_bug_update.py` を実行したファイルです。
@@ -13,6 +14,8 @@ blender -b bug_v015_rig.blend --python rig_bug_update_v016.py -- bug_v016_rig.bl
 blender -b bug_v017.blend --python rig_bug_mirror.py -- bug_v017_rig.blend           # v017: 左 → 右
 blender -b bug_v018.blend --python rig_bug_mirror.py -- bug_v018_mirrored.blend      # v018: 左 → 右
 blender -b bug_v018_mirrored.blend --python rig_bug_update_v018.py -- bug_v018_rig.blend   # v018: 背骨の B-Bone・首の追従
+blender -b bug_v019_rig.blend --python rig_bug_mirror.py -- bug_v019_mirrored.blend  # v019: 左 → 右
+blender -b bug_v019_mirrored.blend --python rig_bug_update_v019.py -- bug_v019_rig2.blend  # v019: 口の先端 IK
 ```
 
 **左を調整したら**：`rig_bug_mirror.py` を実行すると、左のウェイトと骨の位置が右にコピーされます（塗り残し・はみ出しの掃除、腕・脚の IK のポール角度の計算し直しも行います）。
@@ -22,6 +25,17 @@ blender -b bug_v018_mirrored.blend --python rig_bug_update_v018.py -- bug_v018_r
 - **zip の中から直接開かないでください**。Windows の一時フォルダ（`AppData/Local/Temp`）に展開されて開かれ、画像のパスがそこを指したまま保存されてしまいます（v015〜v018 はこの状態でした）
 - テクスチャのフォルダを移したときは `fix_bug_file.py`（2 つ目の引数にフォルダ）か、Blender の「ファイル → 外部データ → 不明なファイルの検索」でフォルダを指定してください
 - v015〜v018 では `bug_rig` オブジェクトが上に 0.122 ずれていて足が浮いていたので、v018_rig で原点に戻しました（足の裏が地面 z = 0）
+
+## v019 で変えたところ
+- **ウェイト・骨**（`rig_bug_mirror.py`）：調整していただいた左脚のウェイトと、`thigh.L` / `shin.L` のロールを右へミラー。塗り残し・はみ出しはありませんでした
+- **脚の IK**：ロールが変わったので、脚の IK のポール角度を計算し直しました。v019 では左ひざがレストポーズのまま約 3.6 cm ねじれていたのが直っています（IK にしてもレストの形が変わらない）
+- 空のアクション `bug_rigAction` が付いていたので外しました（「ユーザートランスフォームをクリア」が効かなくなるため）。`rig_bug_mirror.py` が毎回チェックします
+- **口**（`rig_bug_update_v019.py`）
+  - 付け根 `proboscis_base` は動かさないのでロックして非表示に（コレクション `Proboscis MCH`）
+  - 先端の IK コントロール `proboscis_tip` を追加。ほどく・曲げるで決まる形の先端にくっついて動き、G で動かすと先端がそこへ届くように口全体がしなる（付け根は固定、長さは変わらない）。届かない所に置くと、その方向へまっすぐ向く
+  - `proboscis_tip` の `ik_fk`（初期 1）を 0 にすると IK を切る。「Bug Rig」パネルにも「口の先端」スライダー
+  - 内部用に、ほどく・曲げるだけの形のコピー `MCH-proboscis.01〜51` を追加（`proboscis_tip` と曲げコントロールの親）。先端を IK で動かしているとき、曲げコントロールはこのコピーの形の上に表示されます
+  - 口のドライバーが読む値を、コントロールの「姿勢」から「値」（`location` / `rotation_euler`）に変えました（先端 IK と組み合わせたときの依存ループを防ぐため。動きは同じ）
 
 ## v018 で変えたところ
 - **ウェイト**（`rig_bug_mirror.py`）：調整していただいた左（`chest` `spine.02` `clavicle.L` `neck` のあたり）を右へミラー。塗り残し・はみ出しはありませんでした
@@ -90,7 +104,7 @@ blender -b bug_v018_mirrored.blend --python rig_bug_update_v018.py -- bug_v018_r
 | `wing_root` | （追加） | 翅の付け根。回すと翅全体が動く（X 回転 = 羽ばたき、Y 回転 = ひねり） |
 | `wing_tip` | （追加） | 翅の先端。動かす・回すと翅がしなる |
 | `wing` | wing_bone | 翅の変形用 B-Bone（自動で動くので直接は回さない） |
-| `proboscis_base` | （追加） | 口の付け根。回すと口全体の向きが変わる |
+| `proboscis_tip` | （追加, v019） | 口の先端の IK。G で動かすと先端がそこへ届くように口がしなる（付け根は固定） |
 | `proboscis_uncoil` | （追加） | ほどくスライダー（口の前の小さい骨）。G → Y で 0〜0.05 動かすと根元から順にほどけて伸びる |
 | `proboscis_bend.01〜04` | （追加） | 口を 4 区間に分けた曲げ。X 回転 = 巻く向きに曲げる、Z 回転 = 横に曲げる |
 | `proboscis.01〜51` | （追加） | 口の変形用。全部同じ長さの B-Bone（ドライバーで動くので直接は回さない） |
@@ -123,7 +137,7 @@ blender -b bug_v018_mirrored.blend --python rig_bug_update_v018.py -- bug_v018_r
 - **ほどく**：`proboscis_uncoil` を選んで G → Y。0 で元の巻いた形、0.05 で伸びきる（それ以上・横には動かない）。キーを打てばアニメーションになります
 - 根元から先端へ、ほどける境目が波のように進みます。伸びきっても少しだけ反りが残ります
 - **曲げ**：`proboscis_bend.01`（根元側）〜`04`（先端側）を R → X / R → Z。その区間の骨に均等に分配されるので、なめらかに曲がります。ほどく途中でも使えます
-- **向き**：`proboscis_base` を回す
+- **先端**：`proboscis_tip` を G で動かす（v019〜。付け根は固定で、口全体の向きを回すコントロールはありません）
 - **しくみ**：変形用の骨 51 本は、メッシュの筒の中心線（輪の中心）に沿って全部同じ長さで並べ、16 分割の B-Bone（ベンディボーン）にしています。骨 1 本が両隣に合わせて曲線で曲がるので、関節で折れません。各骨の回転はドライバー（Simple Expression。スクリプトの自動実行は不要）で、`proboscis_uncoil` の位置と `proboscis_bend` の回転から計算しています
 - 調整用の値（`rig_bug.py` の「9. 口」の先頭にある `PROB_…` など）：骨 1 本の最大の曲がり（本数を決める）、B-Bone の分割数、曲げコントロールの数、伸ばしたときの反り、ほどける境目の幅、スライダーの移動量
 
