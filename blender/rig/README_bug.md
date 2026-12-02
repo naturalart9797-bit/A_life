@@ -1,6 +1,7 @@
 # bug_v014 リグ
 
-`bug_v016_rig.blend`（最新）は、`bug_v015_rig.blend` に `rig_bug_update_v016.py` を実行したファイルです。
+`bug_v017_rig.blend`（最新）は、左半身を調整していただいた `bug_v017.blend` に `rig_bug_update_v017.py` を実行したファイルです。
+`bug_v016_rig.blend` は、`bug_v015_rig.blend` に `rig_bug_update_v016.py` を実行したファイルです。
 `bug_v015_rig.blend` は、ウェイトを調整していただいた `bug_v015.blend` に `rig_bug_update.py` を実行したファイルです。
 `bug_v014_rig.blend` は、`bug_v014.blend` に `rig_bug.py` を実行して作ったファイルです（前の版）。
 
@@ -8,7 +9,16 @@
 blender -b bug_v014.blend --python rig_bug.py -- bug_v014_rig.blend          # リグを一から作る
 blender -b bug_v015.blend --python rig_bug_update.py -- bug_v015_rig.blend   # v015 の更新（ウェイトは残す）
 blender -b bug_v015_rig.blend --python rig_bug_update_v016.py -- bug_v016_rig.blend   # v016 の更新
+blender -b bug_v017.blend --python rig_bug_update_v017.py -- bug_v017_rig.blend       # v017: 左 → 右
 ```
+
+## v017 で変えたところ（`rig_bug_update_v017.py`）
+- **ウェイト**：`body_geo` の左のウェイトを右へミラー（`.L` ⇔ `.R`。中心線上の頂点は左の値を右にも入れて合計 1）。左右同じポーズで左右の形が同じになることを確認済み
+- **塗り残し・はみ出し**：塗られていない頂点・合計がおかしい頂点・急な段差はありませんでした。つま先〜足の 5 頂点に `thigh.L` のウェイト（最大 0.11）が残っていたので消して、残りを合計 1 にしました。ほかに 0.01 未満の、ほぼ 0 のウェイトを掃除しています（形は変わりません）。わきの下の `upper_arm` のウェイトは意図的なものと判断して残しています
+- **骨**：位置を変えていただいた `clavicle.L` / `upper_arm.L`（肩関節）を右にミラー。翅の骨も左右で数値のずれがわずかにあったので左に合わせました
+- **IK**：肩関節が動いたので、腕の IK のポール角度を計算し直しました（IK にしてもレストの形が変わらない）
+- 左腕が FK（`ik_fk` = 0）になっていたので、右腕も FK にそろえています。IK にするときは「Bug Rig」パネルで
+- `body_geo` に追加された Subdivision モディファイアはそのままです
 
 ## v016 で変えたところ（`rig_bug_update_v016.py`）
 - **肩のウェイト**：肩にかぶさっている部分（`clavicle` のウェイトの所）のうち、肩関節より外側を `upper_arm` へ少しずつ移しました（関節の 5 cm 内側で 0% → 5 cm 外側で 65%）。腕を上げると、かぶさりが腕と一緒に持ち上がり、腕がめり込みません。胸側と、それ以外のウェイトはそのまま。左右とも同じです
