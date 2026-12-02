@@ -1,6 +1,7 @@
 # bug_v014 リグ
 
-`bug_v017_rig.blend`（最新）は、左半身を調整していただいた `bug_v017.blend` に `rig_bug_update_v017.py` を実行したファイルです。
+`bug_v018_rig.blend`（最新）は、左半身を調整していただいた `bug_v018.blend` に `rig_bug_mirror.py`（左 → 右）と `rig_bug_update_v018.py` を実行したファイルです。
+`bug_v017_rig.blend` は、`bug_v017.blend` に `rig_bug_mirror.py`（当時の名前は `rig_bug_update_v017.py`）を実行したファイルです。
 `bug_v016_rig.blend` は、`bug_v015_rig.blend` に `rig_bug_update_v016.py` を実行したファイルです。
 `bug_v015_rig.blend` は、ウェイトを調整していただいた `bug_v015.blend` に `rig_bug_update.py` を実行したファイルです。
 `bug_v014_rig.blend` は、`bug_v014.blend` に `rig_bug.py` を実行して作ったファイルです（前の版）。
@@ -9,10 +10,25 @@
 blender -b bug_v014.blend --python rig_bug.py -- bug_v014_rig.blend          # リグを一から作る
 blender -b bug_v015.blend --python rig_bug_update.py -- bug_v015_rig.blend   # v015 の更新（ウェイトは残す）
 blender -b bug_v015_rig.blend --python rig_bug_update_v016.py -- bug_v016_rig.blend   # v016 の更新
-blender -b bug_v017.blend --python rig_bug_update_v017.py -- bug_v017_rig.blend       # v017: 左 → 右
+blender -b bug_v017.blend --python rig_bug_mirror.py -- bug_v017_rig.blend           # v017: 左 → 右
+blender -b bug_v018.blend --python rig_bug_mirror.py -- bug_v018_mirrored.blend      # v018: 左 → 右
+blender -b bug_v018_mirrored.blend --python rig_bug_update_v018.py -- bug_v018_rig.blend   # v018: 背骨の B-Bone・首の追従
 ```
 
-## v017 で変えたところ（`rig_bug_update_v017.py`）
+**左を調整したら**：`rig_bug_mirror.py` を実行すると、左のウェイトと骨の位置が右にコピーされます（塗り残し・はみ出しの掃除、腕・脚の IK のポール角度の計算し直しも行います）。
+
+## v018 で変えたところ
+- **ウェイト**（`rig_bug_mirror.py`）：調整していただいた左（`chest` `spine.02` `clavicle.L` `neck` のあたり）を右へミラー。塗り残し・はみ出しはありませんでした
+- **背骨〜首の B-Bone**（`rig_bug_update_v018.py`）：`spine.01` `spine.02` `chest` `neck` を 8 分割の B-Bone にしました。骨を回すと、つなぎ目で折れずに背骨・首がなめらかに曲がります（ウェイトはそのまま）
+- **頭の角度が首に効く**：頭を回すと、首も同じ向きにその一部（初期 50%）だけ回ります
+  - FK：`head` を回すと首が半分を受け持ち、頭の向き（胸から見た向き）は回した通りのまま
+  - IK：`head_ik` を回すと首もその 50% だけ傾く（首の付け根を支点に IK の目標を回す）。頭の向きは `head_ik` 通り
+  - 割合は `head` の `neck_follow`（0 = 首は動かない、1 = 首も頭と同じだけ回る）。「Bug Rig」パネルの「頭」に「首の追従」スライダーも追加
+  - `head` と `head_ik` の回転モードを XYZ オイラーにしました（角度をドライバーで読むため）
+  - 内部用の骨 `MCH-neck_follow` `MCH-neck_pivot` `MCH-neck_target` `MCH-head_ik_loc`（コレクション `IK MCH`、非表示）を追加
+- **IK / FK パネル**：首の追従があっても「FK にする」「IK にする」でポーズが変わらないように合わせ方を改良（ずれ 0.000002 以下を確認）
+
+## v017 で変えたところ（`rig_bug_mirror.py`）
 - **ウェイト**：`body_geo` の左のウェイトを右へミラー（`.L` ⇔ `.R`。中心線上の頂点は左の値を右にも入れて合計 1）。左右同じポーズで左右の形が同じになることを確認済み
 - **塗り残し・はみ出し**：塗られていない頂点・合計がおかしい頂点・急な段差はありませんでした。つま先〜足の 5 頂点に `thigh.L` のウェイト（最大 0.11）が残っていたので消して、残りを合計 1 にしました。ほかに 0.01 未満の、ほぼ 0 のウェイトを掃除しています（形は変わりません）。わきの下の `upper_arm` のウェイトは意図的なものと判断して残しています
 - **骨**：位置を変えていただいた `clavicle.L` / `upper_arm.L`（肩関節）を右にミラー。翅の骨も左右で数値のずれがわずかにあったので左に合わせました

@@ -1,8 +1,8 @@
 """
-bug リグの更新 v017 (左半身を調整していただいた bug_v017.blend に実行する)
+bug リグ: 左半身 → 右半身へのミラー (左を調整したファイルに実行する。v017 以降で使用)
 
 使い方:
-  blender -b bug_v017.blend --python rig_bug_update_v017.py -- bug_v017_rig.blend
+  blender -b bug_v018.blend --python rig_bug_mirror.py -- bug_v018_mirrored.blend
 
 やること:
   1. 左のウェイトの塗り残し・はみ出しの掃除 (骨から離れていて、骨の階層でも離れたグループの小さなウェイトを消す)
@@ -30,7 +30,7 @@ STRAY_MAX_W = 0.3
 
 
 def log(*a):
-    print("[rig_bug_update_v017]", *a)
+    print("[rig_bug_mirror]", *a)
 
 
 arm = bpy.data.objects["bug_rig"]
