@@ -1,6 +1,7 @@
 # bug_v014 リグ
 
-`bug_v019_rig2.blend`（最新）は、左半身を調整していただいた `bug_v019_rig.blend` に `rig_bug_mirror.py`（左 → 右）と `rig_bug_update_v019.py` を実行したファイルです。
+`bug_v020_rig.blend`（最新）は、`bug_v019_rig2.blend` に `rig_bug_update_v020.py` を実行したファイルです。
+`bug_v019_rig2.blend` は、左半身を調整していただいた `bug_v019_rig.blend` に `rig_bug_mirror.py`（左 → 右）と `rig_bug_update_v019.py` を実行したファイルです。
 `bug_v018_rig.blend` は、左半身を調整していただいた `bug_v018.blend` に `rig_bug_mirror.py`（左 → 右）と `rig_bug_update_v018.py` を実行したファイルです。
 `bug_v017_rig.blend` は、`bug_v017.blend` に `rig_bug_mirror.py`（当時の名前は `rig_bug_update_v017.py`）を実行したファイルです。
 `bug_v016_rig.blend` は、`bug_v015_rig.blend` に `rig_bug_update_v016.py` を実行したファイルです。
@@ -16,6 +17,7 @@ blender -b bug_v018.blend --python rig_bug_mirror.py -- bug_v018_mirrored.blend 
 blender -b bug_v018_mirrored.blend --python rig_bug_update_v018.py -- bug_v018_rig.blend   # v018: 背骨の B-Bone・首の追従
 blender -b bug_v019_rig.blend --python rig_bug_mirror.py -- bug_v019_mirrored.blend  # v019: 左 → 右
 blender -b bug_v019_mirrored.blend --python rig_bug_update_v019.py -- bug_v019_rig2.blend  # v019: 口の先端 IK
+blender -b bug_v019_rig2.blend --python rig_bug_update_v020.py -- bug_v020_rig.blend  # v020: 口の曲げ 10 本・IK の親
 ```
 
 **左を調整したら**：`rig_bug_mirror.py` を実行すると、左のウェイトと骨の位置が右にコピーされます（塗り残し・はみ出しの掃除、腕・脚の IK のポール角度の計算し直しも行います）。
@@ -25,6 +27,14 @@ blender -b bug_v019_mirrored.blend --python rig_bug_update_v019.py -- bug_v019_r
 - **zip の中から直接開かないでください**。Windows の一時フォルダ（`AppData/Local/Temp`）に展開されて開かれ、画像のパスがそこを指したまま保存されてしまいます（v015〜v018 はこの状態でした）
 - テクスチャのフォルダを移したときは `fix_bug_file.py`（2 つ目の引数にフォルダ）か、Blender の「ファイル → 外部データ → 不明なファイルの検索」でフォルダを指定してください
 - v015〜v018 では `bug_rig` オブジェクトが上に 0.122 ずれていて足が浮いていたので、v018_rig で原点に戻しました（足の裏が地面 z = 0）
+
+## v020 で変えたところ（`rig_bug_update_v020.py`）
+- **口**：先端の IK（`proboscis_tip`・内部用のコピー `MCH-proboscis.*`）をやめました。代わりに曲げコントロール `proboscis_bend` を **4 本 → 10 本**にして、根元から先端まで均等に並べました（01 = 根元側 … 10 = 先端側、それぞれ 5〜6 本の骨を受け持つ）。R → X で巻く向き、R → Z で横に曲がる。付け根 `proboscis_base` は固定のまま
+- **腰を動かしたときの IK**：
+  - `hand_ik` / `elbow_pole` を `chest` の子にしました。腰や背骨を動かすと、IK の手も一緒についてきます
+  - `knee_pole` を `hips` の子にしました。腰を動かすと、ひざの向きも一緒についてきます
+  - `foot_ik` は今までどおり `root` の子です。腰を動かしても足は地面に残ります（脚の IK の役目）。体ごと動かすときは `root`
+  - 脚が伸びきる所まで腰を上げると、足は届かずに浮きます
 
 ## v019 で変えたところ
 - **ウェイト・骨**（`rig_bug_mirror.py`）：調整していただいた左脚のウェイトと、`thigh.L` / `shin.L` のロールを右へミラー。塗り残し・はみ出しはありませんでした
@@ -104,9 +114,9 @@ blender -b bug_v019_mirrored.blend --python rig_bug_update_v019.py -- bug_v019_r
 | `wing_root` | （追加） | 翅の付け根。回すと翅全体が動く（X 回転 = 羽ばたき、Y 回転 = ひねり） |
 | `wing_tip` | （追加） | 翅の先端。動かす・回すと翅がしなる |
 | `wing` | wing_bone | 翅の変形用 B-Bone（自動で動くので直接は回さない） |
-| `proboscis_tip` | （追加, v019） | 口の先端の IK。G で動かすと先端がそこへ届くように口がしなる（付け根は固定） |
+
 | `proboscis_uncoil` | （追加） | ほどくスライダー（口の前の小さい骨）。G → Y で 0〜0.05 動かすと根元から順にほどけて伸びる |
-| `proboscis_bend.01〜04` | （追加） | 口を 4 区間に分けた曲げ。X 回転 = 巻く向きに曲げる、Z 回転 = 横に曲げる |
+| `proboscis_bend.01〜10` | （追加） | 口を 10 区間に分けた曲げ（01 = 根元側、10 = 先端側）。X 回転 = 巻く向きに曲げる、Z 回転 = 横に曲げる |
 | `proboscis.01〜51` | （追加） | 口の変形用。全部同じ長さの B-Bone（ドライバーで動くので直接は回さない） |
 
 左右とも `.L` / `.R` 付き。ボーンコレクション：`Root` `Torso` `Arms FK` `Fingers` `Legs FK` `IK` `Antennae` `Wings` `Wings Deform`（非表示） `Proboscis` `Proboscis Deform`（非表示）。内部用の `Wings MCH` `IK MCH` も非表示。
@@ -137,7 +147,7 @@ blender -b bug_v019_mirrored.blend --python rig_bug_update_v019.py -- bug_v019_r
 - **ほどく**：`proboscis_uncoil` を選んで G → Y。0 で元の巻いた形、0.05 で伸びきる（それ以上・横には動かない）。キーを打てばアニメーションになります
 - 根元から先端へ、ほどける境目が波のように進みます。伸びきっても少しだけ反りが残ります
 - **曲げ**：`proboscis_bend.01`（根元側）〜`04`（先端側）を R → X / R → Z。その区間の骨に均等に分配されるので、なめらかに曲がります。ほどく途中でも使えます
-- **先端**：`proboscis_tip` を G で動かす（v019〜。付け根は固定で、口全体の向きを回すコントロールはありません）
+- 付け根は固定です（口全体の向きを回すコントロールはありません）
 - **しくみ**：変形用の骨 51 本は、メッシュの筒の中心線（輪の中心）に沿って全部同じ長さで並べ、16 分割の B-Bone（ベンディボーン）にしています。骨 1 本が両隣に合わせて曲線で曲がるので、関節で折れません。各骨の回転はドライバー（Simple Expression。スクリプトの自動実行は不要）で、`proboscis_uncoil` の位置と `proboscis_bend` の回転から計算しています
 - 調整用の値（`rig_bug.py` の「9. 口」の先頭にある `PROB_…` など）：骨 1 本の最大の曲がり（本数を決める）、B-Bone の分割数、曲げコントロールの数、伸ばしたときの反り、ほどける境目の幅、スライダーの移動量
 
