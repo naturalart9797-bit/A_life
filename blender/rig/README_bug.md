@@ -1,6 +1,7 @@
 # bug_v014 リグ
 
-`bug_v021_rig.blend`（最新）は、左半身を調整していただいた v021（`bug_v020_rig.blend` の名前でアップロード）に `rig_bug_mirror.py`（左 → 右）と `rig_bug_update_v021.py` を実行したファイルです。
+`bug_v022_rig.blend`（最新）は、`bug_v021_rig.blend` に `rig_bug_update_v022.py` を実行したファイルです。
+`bug_v021_rig.blend` は、左半身を調整していただいた v021（`bug_v020_rig.blend` の名前でアップロード）に `rig_bug_mirror.py`（左 → 右）と `rig_bug_update_v021.py` を実行したファイルです。
 `bug_v020_rig.blend` は、`bug_v019_rig2.blend` に `rig_bug_update_v020.py` を実行したファイルです。
 `bug_v019_rig2.blend` は、左半身を調整していただいた `bug_v019_rig.blend` に `rig_bug_mirror.py`（左 → 右）と `rig_bug_update_v019.py` を実行したファイルです。
 `bug_v018_rig.blend` は、左半身を調整していただいた `bug_v018.blend` に `rig_bug_mirror.py`（左 → 右）と `rig_bug_update_v018.py` を実行したファイルです。
@@ -21,6 +22,7 @@ blender -b bug_v019_mirrored.blend --python rig_bug_update_v019.py -- bug_v019_r
 blender -b bug_v019_rig2.blend --python rig_bug_update_v020.py -- bug_v020_rig.blend  # v020: 口の曲げ 10 本・IK の親
 blender -b bug_v021.blend --python rig_bug_mirror.py -- bug_v021_mirrored.blend      # v021: 左 → 右
 blender -b bug_v021_mirrored.blend --python rig_bug_update_v021.py -- bug_v021_rig.blend   # v021: 首の連動なし・前腕 B-Bone
+blender -b bug_v021_rig.blend --python rig_bug_update_v022.py -- bug_v022_rig.blend   # v022: 触角の根元・手首はひねりだけ・カーブのコントローラー
 ```
 
 **左を調整したら**：`rig_bug_mirror.py` を実行すると、左のウェイトと骨の位置が右にコピーされます（塗り残し・はみ出しの掃除、腕・脚の IK のポール角度の計算し直しも行います）。
@@ -30,6 +32,17 @@ blender -b bug_v021_mirrored.blend --python rig_bug_update_v021.py -- bug_v021_r
 - **zip の中から直接開かないでください**。Windows の一時フォルダ（`AppData/Local/Temp`）に展開されて開かれ、画像のパスがそこを指したまま保存されてしまいます（v015〜v018 はこの状態でした）
 - テクスチャのフォルダを移したときは `fix_bug_file.py`（2 つ目の引数にフォルダ）か、Blender の「ファイル → 外部データ → 不明なファイルの検索」でフォルダを指定してください
 - v015〜v018 では `bug_rig` オブジェクトが上に 0.122 ずれていて足が浮いていたので、v018_rig で原点に戻しました（足の裏が地面 z = 0）
+
+## v022 で変えたところ（`rig_bug_update_v022.py`）
+- **触角の根元**：ウェイトの無かった根元の頂点（左右 30 ずつ）を、新しい骨 `antenna_base.L/R` に 100% にしました。`head` の子で、触角のコントロールとは別なので、触角を回しても根元は動かず、頭や体を動かすと根元もついてきます。動かさない骨なのでロックして非表示（コレクション `Antennae Base`）
+- **手首**：前腕に伝えるのは手首のひねり（Y 回転）だけにしました。手首を曲げても前腕はしならず、ひねると前腕がひじ側から手首側へなめらかにねじれます
+- **カーブのコントローラー**：見えている骨すべてに、カーブの形（カスタムシェイプ）を付けました。形をクリックして操作します
+  - 体・腕・脚・指・触角：骨を囲む円（メッシュの太さに合わせた大きさ）
+  - `root`：足元の大きな円 / `foot_ik`：足の形の四角 / `hand_ik`：立方体 / `head_ik`：後頭部の後ろの球
+  - `knee_pole` `elbow_pole` `wing_tip`：球 / `wing_root`：付け根の円 / `proboscis_uncoil`：矢印 / `proboscis_bend`：小さな円
+  - 色：左 = 青、右 = 赤、中心 = 黄
+  - 形のカーブはコレクション `bug_rig_widgets`（ビューレイヤーで除外）に入っています。形を変えたいときは、そのカーブを編集してください（同じ形を使っている骨すべてに反映）
+  - 骨の棒の表示に戻すときは、アーマチュアのビューポート表示で「シェイプ」をオフ
 
 ## v021 で変えたところ
 - **ウェイト・骨**（`rig_bug_mirror.py`）：左の体のウェイト（`chest` `spine.02` `clavicle` `upper_arm`）、触角 `antena_geo` の `antenna.01.L` のウェイト、`antenna.01.L` の位置を右へミラー。`rig_bug_mirror.py` は体だけでなく触角・翅のメッシュもミラーするようにしました（`wing_geo1` は左右で頂点がわずかにずれているので対象外。左右それぞれ `wing.L/R` に 100% なので影響なし）
