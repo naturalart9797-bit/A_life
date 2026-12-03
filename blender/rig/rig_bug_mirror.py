@@ -6,7 +6,7 @@ bug リグ: 左半身 → 右半身へのミラー (左を調整したファイ�
 
 やること:
   1. 左のウェイトの塗り残し・はみ出しの掃除 (骨から離れていて、骨の階層でも離れたグループの小さなウェイトを消す)
-  2. body_geo のウェイトを左 → 右へミラー (.L ⇔ .R を入れ替え。中心線上は左の値を右にも入れて合計 1)
+  2. ウェイトを左 → 右へミラー (body_geo・antena_geo・翅。.L ⇔ .R を入れ替え。中心線上は左の値を右にも入れて合計 1)
   3. 骨の位置: 左 (.L) の骨の位置・ロールを右 (.R) にミラー
   4. 腕・脚の IK のポール角度を、新しい骨の位置で計算し直す (IK にしてもレストの形が変わらない)
   5. 右の ik_fk を左と同じ値にする
@@ -129,41 +129,58 @@ log(f"stray weights removed: {len(removed)}", removed[:12])
 # ---------------------------------------------------------------------------
 # 2. ウェイト: 左 → 右
 # ---------------------------------------------------------------------------
-co = [v.co.copy() for v in verts]
-kd = kdtree.KDTree(len(co))
-for i, c in enumerate(co):
-    kd.insert(c, i)
-kd.balance()
-for n in [g.name for g in groups]:
-    if groups.get(flip_name(n)) is None:
-        groups.new(name=flip_name(n))
-idx_of = {g.name: g.index for g in groups}
-name_of = {g.index: g.name for g in groups}
-src = [{name_of[g.group]: g.weight for g in v.groups if g.weight > 0} for v in verts]
+MIRROR_MESHES = ["body_geo", "antena_geo", "wing_geo1", "wing_geo2"]   # 左右で 1 つのメッシュになっているもの
 
-new_w, worst, n_r, n_c = {}, 0.0, 0, 0
-for i, c in enumerate(co):
-    if c.x < -CENTER_TOL:
-        _, j, d = kd.find(V((-c.x, c.y, c.z)))
-        worst = max(worst, d)
-        if d > MIRROR_TOL:
-            raise RuntimeError(f"頂点 {i} に左右対称の相手が見つかりません (距離 {d:.6f})")
-        new_w[i] = {flip_name(n): w for n, w in src[j].items()}
-        n_r += 1
-    elif c.x <= CENTER_TOL:
-        w = {n: x for n, x in src[i].items() if not n.endswith(".R")}
-        for n in list(w):
-            if n.endswith(".L"):
-                w[flip_name(n)] = w[n]
-        s = sum(w.values())
-        new_w[i] = {n: x / s for n, x in w.items()} if s > 0 else w
-        n_c += 1
-for i, w in new_w.items():
-    for g in verts[i].groups[:]:
-        groups[g.group].remove([i])
-    for n, x in w.items():
-        groups[idx_of[n]].add([i], x, "REPLACE")
-log(f"weights mirrored: {n_r} right verts, {n_c} center verts, max mirror distance {worst:.2e}")
+
+def mirror_weights(obj):
+    """obj のウェイトを左 → 右へ。左右対称でないメッシュはそのまま (False を返す)。"""
+    verts, groups = obj.data.vertices, obj.vertex_groups
+    co = [v.co.copy() for v in verts]
+    kd = kdtree.KDTree(len(co))
+    for i, c in enumerate(co):
+        kd.insert(c, i)
+    kd.balance()
+    pairs = {}
+    for i, c in enumerate(co):
+        if c.x < -CENTER_TOL:
+            _, j, d = kd.find(V((-c.x, c.y, c.z)))
+            if d > MIRROR_TOL:
+                log(f"{obj.name}: 頂点 {i} に左右対称の相手が無いのでミラーしません (距離 {d:.6f})")
+                return False
+            pairs[i] = j
+    for n in [g.name for g in groups]:
+        if groups.get(flip_name(n)) is None:
+            groups.new(name=flip_name(n))
+    idx_of = {g.name: g.index for g in groups}
+    name_of = {g.index: g.name for g in groups}
+    src = [{name_of[g.group]: g.weight for g in v.groups if g.weight > 0} for v in verts]
+    new_w, n_c = {}, 0
+    for i, c in enumerate(co):
+        if i in pairs:
+            new_w[i] = {flip_name(n): w for n, w in src[pairs[i]].items()}
+        elif abs(c.x) <= CENTER_TOL:
+            w = {n: x for n, x in src[i].items() if not n.endswith(".R")}
+            for n in list(w):
+                if n.endswith(".L"):
+                    w[flip_name(n)] = w[n]
+            s = sum(w.values())
+            new_w[i] = {n: x / s for n, x in w.items()} if s > 0 else w
+            n_c += 1
+    for i, w in new_w.items():
+        for g in verts[i].groups[:]:
+            groups[g.group].remove([i])
+        for n, x in w.items():
+            groups[idx_of[n]].add([i], x, "REPLACE")
+    log(f"weights mirrored ({obj.name}): {len(pairs)} right verts, {n_c} center verts")
+    return True
+
+
+for name in MIRROR_MESHES:
+    o = bpy.data.objects.get(name)
+    if o is not None and o.type == "MESH" and len(o.vertex_groups):
+        ok = mirror_weights(o)
+        if name == "body_geo" and not ok:
+            raise RuntimeError("body_geo が左右対称ではありません")
 
 # ---------------------------------------------------------------------------
 # 3. 骨: 左 → 右

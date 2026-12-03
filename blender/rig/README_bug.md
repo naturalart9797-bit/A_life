@@ -1,6 +1,7 @@
 # bug_v014 リグ
 
-`bug_v020_rig.blend`（最新）は、`bug_v019_rig2.blend` に `rig_bug_update_v020.py` を実行したファイルです。
+`bug_v021_rig.blend`（最新）は、左半身を調整していただいた v021（`bug_v020_rig.blend` の名前でアップロード）に `rig_bug_mirror.py`（左 → 右）と `rig_bug_update_v021.py` を実行したファイルです。
+`bug_v020_rig.blend` は、`bug_v019_rig2.blend` に `rig_bug_update_v020.py` を実行したファイルです。
 `bug_v019_rig2.blend` は、左半身を調整していただいた `bug_v019_rig.blend` に `rig_bug_mirror.py`（左 → 右）と `rig_bug_update_v019.py` を実行したファイルです。
 `bug_v018_rig.blend` は、左半身を調整していただいた `bug_v018.blend` に `rig_bug_mirror.py`（左 → 右）と `rig_bug_update_v018.py` を実行したファイルです。
 `bug_v017_rig.blend` は、`bug_v017.blend` に `rig_bug_mirror.py`（当時の名前は `rig_bug_update_v017.py`）を実行したファイルです。
@@ -18,6 +19,8 @@ blender -b bug_v018_mirrored.blend --python rig_bug_update_v018.py -- bug_v018_r
 blender -b bug_v019_rig.blend --python rig_bug_mirror.py -- bug_v019_mirrored.blend  # v019: 左 → 右
 blender -b bug_v019_mirrored.blend --python rig_bug_update_v019.py -- bug_v019_rig2.blend  # v019: 口の先端 IK
 blender -b bug_v019_rig2.blend --python rig_bug_update_v020.py -- bug_v020_rig.blend  # v020: 口の曲げ 10 本・IK の親
+blender -b bug_v021.blend --python rig_bug_mirror.py -- bug_v021_mirrored.blend      # v021: 左 → 右
+blender -b bug_v021_mirrored.blend --python rig_bug_update_v021.py -- bug_v021_rig.blend   # v021: 首の連動なし・前腕 B-Bone
 ```
 
 **左を調整したら**：`rig_bug_mirror.py` を実行すると、左のウェイトと骨の位置が右にコピーされます（塗り残し・はみ出しの掃除、腕・脚の IK のポール角度の計算し直しも行います）。
@@ -27,6 +30,14 @@ blender -b bug_v019_rig2.blend --python rig_bug_update_v020.py -- bug_v020_rig.b
 - **zip の中から直接開かないでください**。Windows の一時フォルダ（`AppData/Local/Temp`）に展開されて開かれ、画像のパスがそこを指したまま保存されてしまいます（v015〜v018 はこの状態でした）
 - テクスチャのフォルダを移したときは `fix_bug_file.py`（2 つ目の引数にフォルダ）か、Blender の「ファイル → 外部データ → 不明なファイルの検索」でフォルダを指定してください
 - v015〜v018 では `bug_rig` オブジェクトが上に 0.122 ずれていて足が浮いていたので、v018_rig で原点に戻しました（足の裏が地面 z = 0）
+
+## v021 で変えたところ
+- **ウェイト・骨**（`rig_bug_mirror.py`）：左の体のウェイト（`chest` `spine.02` `clavicle` `upper_arm`）、触角 `antena_geo` の `antenna.01.L` のウェイト、`antenna.01.L` の位置を右へミラー。`rig_bug_mirror.py` は体だけでなく触角・翅のメッシュもミラーするようにしました（`wing_geo1` は左右で頂点がわずかにずれているので対象外。左右それぞれ `wing.L/R` に 100% なので影響なし）
+- **首と頭の連動をなし**に（`rig_bug_update_v021.py`）：v018 の `neck_follow`・関係するコンストレイントと内部用の骨・パネルのスライダーを削除。首の IK の目標は `head_ik` の子（`MCH-head_ik`）に戻しました。頭を回しても首は動きません
+- **前腕の B-Bone**：`forearm` を 8 分割の B-Bone にしました。手首側のハンドルは内部用の `MCH-forearm_end`（手首の位置で前腕と同じ向き、コレクション `IK MCH`）
+  - 手首をひねる（`hand` の Y 回転）と、前腕がひじ側から手首側へだんだんねじれる（手首でのつぶれが無くなる）
+  - 手首を曲げる（X / Z 回転）と、前腕の手首側がその半分だけしなる
+  - ひじ側はまっすぐのまま（ひじを曲げても前腕はふくらまない）。IK でも FK でも同じ
 
 ## v020 で変えたところ（`rig_bug_update_v020.py`）
 - **口**：先端の IK（`proboscis_tip`・内部用のコピー `MCH-proboscis.*`）をやめました。代わりに曲げコントロール `proboscis_bend` を **4 本 → 10 本**にして、根元から先端まで均等に並べました（01 = 根元側 … 10 = 先端側、それぞれ 5〜6 本の骨を受け持つ）。R → X で巻く向き、R → Z で横に曲がる。付け根 `proboscis_base` は固定のまま
