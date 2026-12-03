@@ -1,6 +1,11 @@
 # flower リグ
 
-## 最新: `flower_v022.blend`
+## 最新: `flower_v023.blend`
+`flower_v022.blend` に `update_v023.py` をかけたものです。
+- 首（`neck`）を B-Bone（6 分割、ハンドル AUTO、カーブの強さ 1）に。首の骨は回さなくても、首のメッシュが胸と頭の向きに合わせてなめらかにしなる。ウェイトは今の `neck` のまま
+- しなり具合は `neck` の「ボーンプロパティ → ベンディボーン → イーズ イン / アウト」で調整（0 で v022 と同じ硬さ）
+
+## `flower_v022.blend` で入れた機能
 `flower_v021.blend` に `update_v022.py` をかけたものです。
 - **連動をなし**：頭を回すと首も回る仕組み（`follow head FK/IK` と内部用の骨 `MCH-head_rot` / `MCH-neck_follow`）を外した。背骨の連動は v018 で外し済み。首・頭は回した骨だけが動く
 - **IK / FK パネル**（bug と同じ方式）：3D ビューのサイドバー（N）→「Fairy Rig」タブ
