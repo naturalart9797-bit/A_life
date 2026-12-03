@@ -30,6 +30,8 @@ def forearm_bbone_twist(arm):
         b.bbone_segments = SEGMENTS
         b.bbone_handle_type_start = 'AUTO'
         b.bbone_handle_type_end = 'AUTO'
+        b.bbone_easein = 0.0       # カーブの強さ 0: 前腕は曲がらず、ねじれだけ受ける
+        b.bbone_easeout = 0.0
     base.mode('POSE')
     # 手首側のハンドルが AUTO で手とつながっているので、手のひねりは B-Bone が自動で受け取る
     # (ドライバーは不要。足すとひねりが二重になる)
