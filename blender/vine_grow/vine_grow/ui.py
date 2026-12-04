@@ -62,6 +62,7 @@ class VINEGROW_PT_main(_Base, bpy.types.Panel):
         _eye(row, P, "show_points", "点")
         _eye(row, P, "show_vines", "つる")
         _eye(row, P, "show_leaves", "葉")
+        layout.prop(P, "viewport_ratio", slider=True)
         nets = pipeline.network_objects(P.target)
         if nets:
             layout.prop(P, "growth", slider=True)

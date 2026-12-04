@@ -11,6 +11,8 @@ from mathutils.kdtree import KDTree
 POINTS_PROP = "vine_grow_points"
 ATTR_VALUE = "vg_density"
 ATTR_NORMAL = "vg_normal"
+ATTR_TRI = ("vg_ta", "vg_tb", "vg_tc")  # the 3 body vertices each point sits between...
+ATTR_BARY = "vg_bary"  # ...and its weights for them: the point follows the posed body
 
 VALUE_MAX = 100.0  # painted values are 0..100 (100 = the overall density)
 
@@ -53,10 +55,12 @@ def points_object(target, context=None, create=False):
 class PointSet:
     """Points in the target's local space: positions, normals, density values."""
 
-    def __init__(self, co=None, nrm=None, val=None):
+    def __init__(self, co=None, nrm=None, val=None, tri=None, bary=None):
         self.co = co or []
         self.nrm = nrm or []
         self.val = val or []
+        self.tri = tri  # per point (a, b, c) vertex indices of the evaluated body mesh, or None
+        self.bary = bary
         self.version = 0
         self.dirty = False  # changed but not written to the mesh yet
         self._kd = None
@@ -107,7 +111,18 @@ class PointSet:
             f = [0.0] * (n * 3)
             a.data.foreach_get("vector", f)
             nrm = [Vector(f[i * 3:i * 3 + 3]) for i in range(n)]
-        ps = cls(co, nrm, val)
+        tri = bary = None
+        if n and all(me.attributes.get(nm) is not None for nm in ATTR_TRI + (ATTR_BARY,)):
+            cols = []
+            for nm in ATTR_TRI:
+                t = [0] * n
+                me.attributes[nm].data.foreach_get("value", t)
+                cols.append(t)
+            tri = list(zip(*cols))
+            f = [0.0] * (n * 3)
+            me.attributes[ATTR_BARY].data.foreach_get("vector", f)
+            bary = [tuple(f[i * 3:i * 3 + 3]) for i in range(n)]
+        ps = cls(co, nrm, val, tri, bary)
         ps.mesh_version = me.get("vg_version", 0)
         return ps
 
@@ -126,6 +141,16 @@ class PointSet:
         if n:
             me.attributes[ATTR_VALUE].data.foreach_set("value", self.val)
             me.attributes[ATTR_NORMAL].data.foreach_set("vector", [c for v in self.nrm for c in v])
+        for nm in ATTR_TRI + (ATTR_BARY,):
+            a = me.attributes.get(nm)
+            if a is not None:
+                me.attributes.remove(a)
+        if n and self.tri is not None and len(self.tri) == n:
+            for k, nm in enumerate(ATTR_TRI):
+                me.attributes.new(name=nm, type="INT", domain="POINT").data.foreach_set(
+                    "value", [t[k] for t in self.tri])
+            me.attributes.new(name=ATTR_BARY, type="FLOAT_VECTOR", domain="POINT").data.foreach_set(
+                "vector", [c for b in self.bary for c in b])
         me["vg_version"] = me.get("vg_version", 0) + 1
         me.update()
         self.mesh_version = me["vg_version"]
@@ -176,6 +201,8 @@ def scatter(sampler, target, spacing_world, rng, old=None, default=0.0):
     rot = inv.to_3x3()
     co = [inv @ n.co for n in nodes]
     nrm = [(rot @ n.normal).normalized() for n in nodes]
+    tri = [sampler.tris[n.hit.tri] for n in nodes]
+    bary = [tuple(n.hit.bary) for n in nodes]
     if old is not None and len(old):
         kd = old.kd()
         lim = max(old.spacing() * 2.5, 1e-9)
@@ -192,7 +219,7 @@ def scatter(sampler, target, spacing_world, rng, old=None, default=0.0):
             val.append(sv / sw if sw else default)
     else:
         val = [default] * len(co)
-    return PointSet(co, nrm, val)
+    return PointSet(co, nrm, val, tri, bary)
 
 
 # ----------------------------------------------------------------------
@@ -212,25 +239,73 @@ def _shader():
     return None
 
 
-def _build(ps, size, vmax):
+_tick = [0]  # bumped whenever the target may have been deformed (pose, frame change)
+
+
+try:
+    import numpy as np
+except ImportError:  # some Linux distribution builds of Blender come without numpy
+    np = None
+
+
+def _posed(target, ps):
+    """Point positions / normals on the body as it is now (posed), or None to use the stored rest ones."""
+    if ps.tri is None or len(ps.tri) != len(ps.co):
+        return None
+    dg = bpy.context.evaluated_depsgraph_get()
+    ev = target.evaluated_get(dg)
+    me = ev.to_mesh()
+    try:
+        n = len(me.vertices)
+        if n == 0 or max(max(t) for t in ps.tri) >= n:
+            return None
+        co = [0.0] * (n * 3)
+        me.vertices.foreach_get("co", co)
+        nv = [0.0] * (n * 3)
+        me.vertices.foreach_get("normal", nv)
+    finally:
+        ev.to_mesh_clear()
+    if np is not None:
+        co = np.asarray(co, dtype=np.float32).reshape(-1, 3)
+        nv = np.asarray(nv, dtype=np.float32).reshape(-1, 3)
+        tri = np.asarray(ps.tri, dtype=np.int64)
+        w = np.asarray(ps.bary, dtype=np.float32)[:, :, None]
+        p = (co[tri] * w).sum(axis=1)
+        nn = (nv[tri] * w).sum(axis=1)
+        nn /= np.maximum(np.linalg.norm(nn, axis=1, keepdims=True), 1e-9)
+        return [Vector(x) for x in p], [Vector(x) for x in nn]
+    pos, nrm = [], []
+    for (a, b, c), (wa, wb, wc) in zip(ps.tri, ps.bary):
+        a3, b3, c3 = a * 3, b * 3, c * 3
+        pos.append(Vector((co[a3] * wa + co[b3] * wb + co[c3] * wc,
+                           co[a3 + 1] * wa + co[b3 + 1] * wb + co[c3 + 1] * wc,
+                           co[a3 + 2] * wa + co[b3 + 2] * wb + co[c3 + 2] * wc)))
+        nrm.append(Vector((nv[a3] * wa + nv[b3] * wb + nv[c3] * wc,
+                           nv[a3 + 1] * wa + nv[b3 + 1] * wb + nv[c3 + 1] * wc,
+                           nv[a3 + 2] * wa + nv[b3 + 2] * wb + nv[c3 + 2] * wc)).normalized())
+    return pos, nrm
+
+
+def _build(ps, size, vmax, posed=None):
     from gpu_extras.batch import batch_for_shader
+    shader = _shader()
+    if shader is None or not len(ps):
+        return None, None
+    cos, nrms = posed if posed is not None else (ps.co, ps.nrm)
+    # a disc on the surface for every point, coloured by its value (0 = purple); all the same size
     seg = 6
-    pos, col = [], []
     ring = [(math.cos(math.tau * k / seg), math.sin(math.tau * k / seg)) for k in range(seg)]
-    for c, n, v in zip(ps.co, ps.nrm, ps.val):
+    pos, col = [], []
+    for c, n, v in zip(cos, nrms, ps.val):
         t1 = n.orthogonal().normalized()
         t2 = n.cross(t1)
         ctr = c + n * (size * 0.15)  # just above the skin (avoids z-fighting)
-        rgb = ramp(v / vmax)  # 0 (not painted yet) is purple
-        r = size  # every point the same size; only the colour shows the value
+        rgb = ramp(v / vmax)
         rgba = (rgb[0], rgb[1], rgb[2], 1.0)
-        pts = [ctr + (t1 * x + t2 * y) * r for x, y in ring]
+        pts = [ctr + (t1 * x + t2 * y) * size for x, y in ring]
         for k in range(seg):
-            pos += [ctr, pts[k], pts[(k + 1) % seg]]
-            col += [rgba, rgba, rgba]
-    shader = _shader()
-    if shader is None or not pos:
-        return None, None
+            pos += (ctr, pts[k], pts[(k + 1) % seg])
+        col += [rgba] * (seg * 3)
     return shader, batch_for_shader(shader, "TRIS", {"pos": pos, "color": col})
 
 
@@ -248,10 +323,10 @@ def draw():
         sc = max(mw.to_scale()) or 1.0
         from .pipeline import target_scale
         size = P.point_size * target_scale(target, P) / sc
-        key = (id(ps), ps.version, ps.mesh_version, round(size, 9))
+        key = (id(ps), ps.version, ps.mesh_version, round(size, 9), _tick[0])
         cached = _batch.get(target.name)
         if cached is None or cached[0] != key:
-            shader, batch = _build(ps, size, VALUE_MAX)
+            shader, batch = _build(ps, size, VALUE_MAX, _posed(target, ps))
             cached = (key, shader, batch)
             _batch[target.name] = cached
         _key, shader, batch = cached
@@ -268,10 +343,31 @@ def draw():
         pass
 
 
+@bpy.app.handlers.persistent
+def _on_depsgraph(scene, depsgraph):
+    P = getattr(scene, "vine_grow", None)
+    target = P.target if P is not None else None
+    if target is None:
+        return
+    for u in depsgraph.updates:
+        if getattr(u.id, "original", None) == target and u.is_updated_geometry:
+            _tick[0] += 1
+            return
+
+
+@bpy.app.handlers.persistent
+def _on_frame(scene, *_args):
+    _tick[0] += 1
+
+
 def register():
     global _handle
     if _handle is None:
         _handle = bpy.types.SpaceView3D.draw_handler_add(draw, (), "WINDOW", "POST_VIEW")
+    if _on_depsgraph not in bpy.app.handlers.depsgraph_update_post:
+        bpy.app.handlers.depsgraph_update_post.append(_on_depsgraph)
+    if _on_frame not in bpy.app.handlers.frame_change_post:
+        bpy.app.handlers.frame_change_post.append(_on_frame)
 
 
 def unregister():
@@ -279,5 +375,9 @@ def unregister():
     if _handle is not None:
         bpy.types.SpaceView3D.draw_handler_remove(_handle, "WINDOW")
         _handle = None
+    for lst, fn in ((bpy.app.handlers.depsgraph_update_post, _on_depsgraph),
+                    (bpy.app.handlers.frame_change_post, _on_frame)):
+        while fn in lst:
+            lst.remove(fn)
     _cache.clear()
     _batch.clear()

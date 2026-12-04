@@ -16,6 +16,8 @@ class MeshBuilder:
         self.faces = []
         self.owner = []  # settings (point) index per vertex
         self.cur_owner = 0
+        self.rand = []  # per vertex: random number of the vine it belongs to (viewport thinning)
+        self.cur_rand = 0.0
         self.uv_of = {}  # vertex -> (u, v), optional
         self.col_of = {}  # vertex -> RGBA, optional
 
@@ -25,6 +27,7 @@ class MeshBuilder:
         self.dist.append(dist)
         self.thick.append(thick)
         self.owner.append(self.cur_owner)
+        self.rand.append(self.cur_rand)
         return len(self.verts) - 1
 
 
@@ -92,7 +95,7 @@ def blob(b, center, radius, weight, dist, thick, seg=8, rings=5):
             b.faces.append((grid[i][j], grid[i + 1][j], grid[i + 1][j2], grid[i][j2]))
 
 
-def build_mesh(b, name, to_local, color_name=None, attrs=("vine_dist", "vine_thick")):
+def build_mesh(b, name, to_local, color_name=None, attrs=("vine_dist", "vine_thick", "vine_rand")):
     me = bpy.data.meshes.new(name)
     me.from_pydata([to_local(v) for v in b.verts], [], b.faces)
     me.update()
@@ -100,7 +103,7 @@ def build_mesh(b, name, to_local, color_name=None, attrs=("vine_dist", "vine_thi
         me.polygons.foreach_set("use_smooth", [True] * len(b.faces))
     except (AttributeError, TypeError, RuntimeError):
         me.shade_smooth()
-    for nm, vals in (("vine_dist", b.dist), ("vine_thick", b.thick)):
+    for nm, vals in (("vine_dist", b.dist), ("vine_thick", b.thick), ("vine_rand", b.rand)):
         if nm not in attrs:
             continue
         a = me.attributes.new(name=nm, type="FLOAT", domain="POINT")

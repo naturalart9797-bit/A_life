@@ -14,6 +14,7 @@ from .sampler import BodySampler
 SOURCE_PROP = "vine_grow_source"
 GROWTH_GROUP = "VineGrow_Growth"
 GROWTH_NODE = "growth"
+DISPLAY_NODE = "viewport_share"
 
 
 def get_target(context):
@@ -104,6 +105,15 @@ def generate(report, context, target):
         rmax = P.fine_r_max * scale
         r_ref = [rmax]
 
+        # every vine (a root and everything grown from it) gets one random number, so the viewport
+        # can show only a share of the vines, each with its branches, tendrils and leaves
+        root = []
+        for i, par in enumerate(tree.parent):
+            root.append(i if par < 0 else root[par])
+
+        def vine_rand(i):
+            return (root[i] * 0.6180339887498949 + 0.137) % 1.0
+
         weights_cache = {}
 
         def node_weights(i):
@@ -129,6 +139,7 @@ def generate(report, context, target):
             thick = [min(1.0, r / rmax) for r in rs]
             ws = [node_weights(i) for i in seq]
             b.cur_owner = owner[seq[1]] if len(seq) > 1 else owner[seq[0]]
+            b.cur_rand = vine_rand(seq[-1])
             rings = tube(b, pts, normals, rs, ws, dists, thick, P.ring_res)
             if rings and tree.parent[seq[0]] < 0:  # open base of a vine
                 t = pts[1] - pts[0]
@@ -141,6 +152,7 @@ def generate(report, context, target):
         for i, kids in enumerate(ch):
             if len(kids) >= 2:
                 b.cur_owner = owner[i]
+                b.cur_rand = vine_rand(i)
                 blob(b, tree.pos[i], radii[i] * 1.05, node_weights(i),
                      min(1.0, plen[i] / maxlen), min(1.0, radii[i] / rmax), seg=6, rings=4)
 
@@ -171,7 +183,7 @@ def generate(report, context, target):
             binding.add_surface_deform(context, obj, target)
         growth = None
         try:
-            growth = add_growth(obj, P.growth)
+            growth = add_growth(obj, P.growth, P.viewport_ratio / 100.0)
         except Exception as exc:  # noqa: BLE001
             traceback.print_exc()
             report({"WARNING"}, "成長アニメーションの設定に失敗しました: %s" % exc)
@@ -180,11 +192,12 @@ def generate(report, context, target):
         n_leaves = 0
         if any(p.leaf_density > 0.0 for p in params):
             lb = MeshBuilder()
+            lb.rand_of = vine_rand
             n_leaves = leaves.build(lb, tree, radii, owner, params, scale, push, random.Random(P.seed + 7),
                                     node_weights, lambda i: min(1.0, plen[i] / maxlen), r_ref)
             if n_leaves:
                 lname = target.name + "_Leaves"
-                lme = build_mesh(lb, lname, sampler.to_local, "leaf_color", attrs=("vine_dist",))
+                lme = build_mesh(lb, lname, sampler.to_local, "leaf_color", attrs=("vine_dist", "vine_rand"))
                 lobj = bpy.data.objects.new(lname, lme)
                 lobj[SOURCE_PROP] = target.name
                 lobj[LEAVES_PROP] = 1
@@ -214,7 +227,7 @@ def generate(report, context, target):
 # ----------------------------------------------------------------------
 # Growth animation (value lives in a Value node: works in Blender 3.6 - 5.x)
 # ----------------------------------------------------------------------
-def _new_growth_group(name, value):
+def _new_growth_group(name, value, display=1.0):
     ng = bpy.data.node_groups.new(name, "GeometryNodeTree")
     if hasattr(ng, "interface"):
         ng.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
@@ -239,15 +252,45 @@ def _new_growth_group(name, value):
     links.new(attr.outputs["Attribute"], cmp.inputs[0])
     links.new(val.outputs[0], cmp.inputs[1])
     links.new(gi.outputs[0], delete.inputs["Geometry"])
-    links.new(cmp.outputs["Result"], delete.inputs["Selection"])
+    # viewport only: hide all but a share of the vines (renders always show everything)
+    disp = nodes.new("ShaderNodeValue")
+    disp.name = disp.label = DISPLAY_NODE
+    disp.outputs[0].default_value = display
+    rnd = nodes.new("GeometryNodeInputNamedAttribute")
+    rnd.data_type = "FLOAT"
+    rnd.inputs["Name"].default_value = "vine_rand"
+    over = nodes.new("FunctionNodeCompare")
+    over.data_type = "FLOAT"
+    over.operation = "GREATER_EQUAL"
+    links.new(rnd.outputs["Attribute"], over.inputs[0])
+    links.new(disp.outputs[0], over.inputs[1])
+    isvp = nodes.new("GeometryNodeIsViewport")
+    thin = nodes.new("FunctionNodeBooleanMath")
+    thin.operation = "AND"
+    links.new(isvp.outputs[0], thin.inputs[0])
+    links.new(over.outputs["Result"], thin.inputs[1])
+    either = nodes.new("FunctionNodeBooleanMath")
+    either.operation = "OR"
+    links.new(cmp.outputs["Result"], either.inputs[0])
+    links.new(thin.outputs[0], either.inputs[1])
+    links.new(either.outputs[0], delete.inputs["Selection"])
     links.new(delete.outputs[0], go.inputs[0])
     return ng
 
 
-def add_growth(obj, value):
+def add_growth(obj, value, display=1.0):
     mod = obj.modifiers.new("成長", "NODES")
-    mod.node_group = _new_growth_group("%s_%s" % (GROWTH_GROUP, obj.name), value)
+    mod.node_group = _new_growth_group("%s_%s" % (GROWTH_GROUP, obj.name), value, display)
     return mod
+
+
+def sync_display(target, ratio):
+    """Share of the vines (0..1) shown in the viewport."""
+    for o in network_objects(target):
+        mod = growth_mod(o)
+        node = mod.node_group.nodes.get(DISPLAY_NODE) if mod else None
+        if node is not None:
+            node.outputs[0].default_value = ratio
 
 
 def growth_mod(obj):

@@ -97,6 +97,12 @@ def _show_vines_changed(self, context):
             o.hide_render = not self.show_vines
 
 
+def _viewport_ratio_changed(self, context):
+    from . import pipeline
+    if self.target is not None:
+        pipeline.sync_display(self.target, self.viewport_ratio / 100.0)
+
+
 def _redraw(self, context):
     for area in context.screen.areas if context.screen else ():
         if area.type == "VIEW_3D":
@@ -125,6 +131,9 @@ class VineGrowSettings(bpy.types.PropertyGroup):
                            description="塗った値 100（オレンジ）の所に生えるつるの本数（100cm² あたり）。値が低い所ほど少なく、0（紫）の所には生えない")
     show_points: BoolProperty(name="点を表示", default=True, update=_redraw,
                               description="密度の点を、値に応じた色（紫=0 → 青 → 緑 → 黄 → オレンジ=100）で表示")
+    viewport_ratio: FloatProperty(name="ビューポート表示", default=10.0, min=0.0, max=100.0, subtype="PERCENTAGE",
+                                  update=_viewport_ratio_changed,
+                                  description="ビューポートに表示するつる（と葉）の割合。軽くするため。レンダーには常に全部出る")
     show_vines: BoolProperty(name="つるを表示", default=True, update=_show_vines_changed,
                              description="つるの表示・非表示（点を塗るときは隠すと見やすい）")
     point_spacing: FloatProperty(name="点の間隔", default=0.015, min=0.002, soft_max=0.1, unit="LENGTH",

@@ -1,7 +1,8 @@
 """Leaves along the vines.
 
-Heart-shaped blades (two rounded lobes at the base, the petiole in the notch
-between them, a pointed tip; thin, faint palmate veins) on short petioles. They sit alternately left and
+Natural heart-shaped blades like a morning glory leaf (rounded lobes either
+side of a shallow notch, broad shoulders, a drawn-out tip; each leaf a little
+different; thin, faint palmate veins) on short petioles. They sit alternately left and
 right along the stems, face away from the body, cup, fold along the midrib
 and droop at the tip. Leaves on thin stems (toward the tips) are smaller and
 younger in colour. Every vertex is pushed out of the body.
@@ -14,29 +15,54 @@ from mathutils import Matrix, Vector
 from . import colonize
 from .mesh import tube
 
-N_RING = 4  # rings from the centre to the margin
+N_RING = 3  # rings from the centre to the margin
 
 
-def _heart_outline(P):
-    """Closed heart outline (along, side) for a blade of length 1, petiole at (0, 0), tip at (1, 0).
-    The edge tapers from the widest part at the base to a pointed tip (leaf_point: how drawn-out),
-    and two round lobes hang below the petiole with the notch between them (leaf_lobe: how deep)."""
-    W = 0.5 * P.leaf_width                    # half width at the base
-    k = 0.75 + 0.7 * P.leaf_point             # >1: drawn-out tip, <1: blunter
-    rho = 0.5 * W                             # lobes reach from the edge in to the notch
-    depth = rho * 1.25 * P.leaf_lobe          # how far they hang below the petiole
-    sc = W - rho
-    right = []
-    n_side, n_lobe = 22, 12
-    for j in range(n_side):                   # tip -> base along the right edge
-        a = 1.0 - j / n_side
-        right.append((a, W * (1.0 - a ** 1.8) ** k))
-    for j in range(n_lobe + 1):               # lobe: outer side -> bottom -> into the notch
-        t = math.pi * j / n_lobe
-        right.append((-depth * math.sin(t), sc + rho * math.cos(t)))
-    right[-1] = (0.0, 0.0)                    # the notch
-    left = [(al, -sd) for al, sd in reversed(right[1:-1])]
-    return right + left
+# Right half of a natural morning-glory-like leaf (traced from a photo): notch at (0, 0), tip at
+# (1, 0), (along, side). Rounded lobes either side of a shallow notch, broad shoulders, and edges
+# that run slightly concave into a drawn-out tip.
+LEAF_HALF = ((0.0, 0.0), (-0.035, 0.05), (-0.085, 0.13), (-0.095, 0.22), (-0.065, 0.31), (0.0, 0.38),
+             (0.09, 0.425), (0.2, 0.44), (0.33, 0.415), (0.47, 0.355), (0.6, 0.27), (0.72, 0.185),
+             (0.83, 0.11), (0.92, 0.05), (1.0, 0.0))
+
+
+def _catmull(pts, n_per):
+    """Closed Catmull-Rom spline through pts."""
+    out = []
+    m = len(pts)
+    for i in range(m):
+        p0, p1, p2, p3 = pts[i - 1], pts[i], pts[(i + 1) % m], pts[(i + 2) % m]
+        for s in range(n_per):
+            t = s / n_per
+            t2, t3 = t * t, t * t * t
+            out.append(tuple(0.5 * (2 * p1[k] + (p2[k] - p0[k]) * t + (2 * p0[k] - 5 * p1[k] + 4 * p2[k] - p3[k]) * t2
+                                    + (3 * p1[k] - p0[k] - 3 * p2[k] + p3[k]) * t3) for k in range(2)))
+    return out
+
+
+def _leaf_outline(P, rng):
+    """Closed outline (along, side) of one leaf, counter-clockwise, petiole notch at (0, 0), tip at
+    (1, 0). Every leaf differs a little: its two halves, its width and a slight bend of the midrib.
+    leaf_lobe: depth of the lobes below the petiole, leaf_point: how drawn-out the tip is."""
+    def half(sign):
+        jit = rng.uniform(0.93, 1.07)  # left and right halves are never quite the same
+        pts = []
+        for a, s in LEAF_HALF:
+            if a < 0.0:
+                a *= P.leaf_lobe * 1.1
+            if a > 0.55:  # drawn-out tip: narrower, edges slightly concave
+                u = (a - 0.55) / 0.45
+                s *= 1.0 - P.leaf_point * 0.35 * math.sin(math.pi * u) * u
+            s *= P.leaf_width * jit * (1.0 + rng.uniform(-0.012, 0.012))
+            pts.append((a, sign * s))
+        return pts
+    right, left = half(1.0), half(-1.0)
+    ring = list(reversed(right)) + left[1:-1]  # tip -> right edge -> notch -> left edge
+    curve = _catmull(ring, 2)
+    bend = rng.uniform(-0.06, 0.06)  # the midrib curves a little
+    pts = [(a, s + bend * a * a) for a, s in curve]
+    area = sum(a1 * s2 - a2 * s1 for (a1, s1), (a2, s2) in zip(pts, pts[1:] + pts[:1]))
+    return pts if area > 0.0 else list(reversed(pts))
 
 
 def _blade(b, base, A, S, N, L, P, push, w, dist, col, rng):
@@ -53,7 +79,7 @@ def _blade(b, base, A, S, N, L, P, push, w, dist, col, rng):
         p = base + (A * x + S * y + N * z) * L
         return push(p)[0]
 
-    outline = _heart_outline(P)
+    outline = _leaf_outline(P, rng)
     cx = 0.3  # the heart is star-shaped around this point on the midrib
     center = b.vert(place(cx, 0.0), w, dist, 1.0)
     b.uv_of[center] = (0.5, cx)
@@ -102,6 +128,8 @@ def build(b, tree, radii, owner, params, scale, push, rng, node_weights, node_di
             nxt = acc + spacing * rng.uniform(0.7, 1.3)
             side = -side
             count += 1
+            rand_of = getattr(b, "rand_of", None)
+            b.cur_rand = rand_of(i) if rand_of else 0.0
             _leaf(b, tree, radii, i, side, P, scale, push, rng, node_weights(i), node_dist(i), r_ref[owner[i]])
     return count
 
