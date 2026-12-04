@@ -15,7 +15,7 @@ from mathutils import Matrix, Vector
 from . import colonize
 from .mesh import tube
 
-N_RING = 3  # rings from the centre to the margin
+N_RING = 4  # rings from the centre to the margin
 
 
 # Right half of a natural morning-glory-like leaf (traced from a photo): notch at (0, 0), tip at
@@ -65,28 +65,62 @@ def _leaf_outline(P, rng):
     return pts if area > 0.0 else list(reversed(pts))
 
 
+def _half_width(outline):
+    """half width of the blade as a function of `along` (for the edge effects)."""
+    bins = [0.0] * 24
+    for al, sd in outline:
+        k = min(23, max(0, int((al + 0.15) / 1.15 * 24)))
+        bins[k] = max(bins[k], abs(sd))
+    for k in range(1, 24):  # fill gaps
+        if bins[k] == 0.0:
+            bins[k] = bins[k - 1]
+
+    def hw(x):
+        return max(0.03, bins[min(23, max(0, int((x + 0.15) / 1.15 * 24)))])
+    return hw
+
+
 def _blade(b, base, A, S, N, L, P, push, w, dist, col, rng):
-    """Blade with its petiole notch at `base`, midrib along A, face normal N."""
-    cup = P.leaf_cup
-    fold = P.leaf_fold
-    droop = P.leaf_droop
-    wob = rng.uniform(-0.15, 0.15)
+    """Blade with its petiole notch at `base`, midrib along A, face normal N.
+
+    A leaf is soft, not a flat plate: it rises a little from the petiole and arches down toward the
+    tip, its two halves cup slightly (each a bit differently), the edges roll back and undulate
+    gently, the blade twists a little and the midrib lies in a shallow groove."""
+    outline = _leaf_outline(P, rng)
+    hw = _half_width(outline)
+    droop = P.leaf_droop * rng.uniform(0.6, 1.4)
+    cup_l = P.leaf_cup * rng.uniform(0.6, 1.4)
+    cup_r = P.leaf_cup * rng.uniform(0.6, 1.4)
+    fold = P.leaf_fold * rng.uniform(0.6, 1.3)
+    roll = P.leaf_wave * rng.uniform(0.4, 1.0)
+    twist = rng.uniform(-0.25, 0.25)
+    waves = rng.randint(3, 5)
+    phase = rng.uniform(0.0, math.tau)
+    wave = P.leaf_wave * rng.uniform(0.5, 1.2)
 
     def place(x, y):
         # x: along the midrib, y: to the side (both in units of L)
-        xx = max(x, 0.0)
-        z = cup * 0.45 * y * y + fold * 0.35 * abs(y) - droop * 0.5 * xx * xx + wob * x * y
+        e = min(1.2, abs(y) / hw(x))  # 0 on the midrib, 1 at the edge
+        edge = max(0.0, min(1.0, (e - 0.55) / 0.45))
+        edge = edge * edge * (3.0 - 2.0 * edge)
+        cup = cup_r if y > 0.0 else cup_l
+        z = droop * (0.25 * x - 0.7 * x * x)                      # arch down toward the tip
+        z += cup * 0.35 * y * y * (1.1 - 0.6 * x)                 # halves cup up
+        z += fold * 0.18 * abs(y) * (1.0 - 0.5 * max(x, 0.0))     # soft V along the midrib
+        z -= roll * 0.05 * edge                                   # edges roll back
+        z += wave * 0.03 * math.sin(waves * math.atan2(y, x - 0.3) + phase) * e * e  # wavy margin
+        z += twist * x * y                                        # slight twist
+        z -= 0.006 * math.exp(-(y / 0.02) ** 2) * (1.0 - x)        # midrib groove
         p = base + (A * x + S * y + N * z) * L
         return push(p)[0]
 
-    outline = _leaf_outline(P, rng)
     cx = 0.3  # the heart is star-shaped around this point on the midrib
     center = b.vert(place(cx, 0.0), w, dist, 1.0)
     b.uv_of[center] = (0.5, cx)
     b.col_of[center] = col
     rings = []
     for k in range(1, N_RING + 1):
-        t = k / N_RING
+        t = (k / N_RING) ** 0.85  # a little denser toward the edge, where it bends most
         ring = []
         for al, sd in outline:
             x, y = cx + (al - cx) * t, sd * t
@@ -174,5 +208,10 @@ def _leaf(b, tree, radii, i, side, P, scale, push, rng, w, dist, r_ref):
         A = N.orthogonal()
     A.normalize()
     A = Matrix.Rotation(rng.uniform(-0.3, 0.3), 3, N) @ A
+    # some leaves hang a little under their own weight
+    down = Vector((0.0, 0.0, -1.0))
+    down -= N * down.dot(N)
+    if down.length_squared > 1e-8:
+        A = (A + down.normalized() * rng.uniform(0.0, 0.5) * min(1.0, abs(P.leaf_droop) + 0.3)).normalized()
     S = N.cross(A).normalized()
     _blade(b, base, A, S, N, L, P, push, w, dist, col, rng)

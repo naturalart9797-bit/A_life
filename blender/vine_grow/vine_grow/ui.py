@@ -133,7 +133,7 @@ class VINEGROW_PT_leaves(_Base, _Targeted, bpy.types.Panel):
         _cols(layout, P, ("leaf_density",),
               ("leaf_size", "leaf_size_var", "leaf_tip_small"),
               ("leaf_width", "leaf_lobe", "leaf_point", "leaf_petiole"),
-              ("leaf_cup", "leaf_fold", "leaf_droop", "leaf_face"),
+              ("leaf_cup", "leaf_fold", "leaf_wave", "leaf_droop", "leaf_face"),
               ("leaf_color", "leaf_color_young"))
         _cols(layout, P, ("leaf_translucency", "leaf_roughness"))
         layout.label(text="形・付き方を変えたら「つるを生成」し直す", icon="INFO")

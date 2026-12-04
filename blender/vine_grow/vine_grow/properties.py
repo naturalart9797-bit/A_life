@@ -68,6 +68,8 @@ def _point_props():
                                   description="葉の左右の反り（正: 内側に丸まる / 負: 外に反る）"),
         "leaf_fold": FloatProperty(name="中央の折れ", default=0.25, min=0.0, max=1.0, subtype="FACTOR",
                                    description="中央の葉脈で V 字に折れる強さ"),
+        "leaf_wave": FloatProperty(name="ふちの波打ち", default=0.5, min=0.0, max=1.5,
+                                   description="葉のふちのゆるい波打ちと、ふちの反り返り。0 で平ら"),
         "leaf_droop": FloatProperty(name="垂れ", default=0.35, min=-1.0, max=1.5,
                                     description="葉先の垂れ下がり"),
         "leaf_face": FloatProperty(name="外を向く強さ", default=0.6, min=0.0, max=1.0, subtype="FACTOR",
@@ -149,8 +151,8 @@ class VineGrowSettings(bpy.types.PropertyGroup):
 
     show_leaves: BoolProperty(name="葉を表示", default=True, update=_show_leaves_changed,
                               description="葉の表示・非表示（ビューポートとレンダー）")
-    leaf_translucency: FloatProperty(name="葉の透け感", default=0.3, min=0.0, max=1.0, subtype="FACTOR")
-    leaf_roughness: FloatProperty(name="葉の粗さ", default=0.4, min=0.0, max=1.0, subtype="FACTOR")
+    leaf_translucency: FloatProperty(name="葉の透け感", default=0.5, min=0.0, max=1.0, subtype="FACTOR")
+    leaf_roughness: FloatProperty(name="葉の粗さ", default=0.5, min=0.0, max=1.0, subtype="FACTOR")
 
     growth: FloatProperty(name="成長", default=1.0, min=0.0, max=1.0, subtype="FACTOR", update=_growth_changed,
                           description="0: なし → 1: 全体（つるは根元から伸びる）。アニメーションには下の「成長（キーフレーム用）」を使う")

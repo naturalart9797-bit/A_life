@@ -396,23 +396,42 @@ def leaf_material(target, P):
             "SUBTRACT", ang, value=a_k)), value=0.8))  # this ray only, not its opposite
         veins = line if veins is None else math_node("MAXIMUM", veins, line)
     light = math_node("ADD", math_node("MULTIPLY", veins, value=0.22), value=1.0)
+    # soft, living colour: faint mottling, and a little lighter toward the thin edge of the blade
+    tex = N.new("ShaderNodeTexCoord")
+    mott = N.new("ShaderNodeTexNoise")
+    mott.inputs["Scale"].default_value = 250.0
+    mott.inputs["Detail"].default_value = 3.0
+    L.new(tex.outputs["Object"], mott.inputs["Vector"])
+    light = math_node("MULTIPLY", light, math_node("ADD", math_node("MULTIPLY", mott.outputs["Fac"], value=0.16),
+                                                   value=0.92))
+    rim = math_node("MULTIPLY", math_node("MAXIMUM", math_node("SUBTRACT", r, value=0.45), value=0.0), value=0.25)
+    light = math_node("ADD", light, rim)
     scale = N.new("ShaderNodeVectorMath")
     scale.operation = "SCALE"
     L.new(col.outputs["Color"], scale.inputs[0])
     L.new(light, scale.inputs["Scale"])
     bump = N.new("ShaderNodeBump")
-    bump.inputs["Strength"].default_value = 0.04
+    bump.inputs["Strength"].default_value = 0.05
     bump.invert = True  # veins slightly sunken into the blade
-    L.new(veins, bump.inputs["Height"])
+    surf = math_node("ADD", veins, math_node("MULTIPLY", mott.outputs["Fac"], value=0.4))  # + gentle unevenness
+    L.new(surf, bump.inputs["Height"])
     bsdf = N.new("ShaderNodeBsdfPrincipled")
     bsdf.inputs["Roughness"].default_value = P.leaf_roughness
+    for key in ("Sheen Weight", "Sheen"):  # a faint soft sheen, like the fine surface of a real leaf
+        if key in bsdf.inputs:
+            bsdf.inputs[key].default_value = 0.2
+            break
+    for key in ("Specular IOR Level", "Specular"):
+        if key in bsdf.inputs:
+            bsdf.inputs[key].default_value = 0.35
+            break
     L.new(scale.outputs[0], bsdf.inputs["Base Color"])
     L.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
     trans = N.new("ShaderNodeBsdfTranslucent")
     L.new(scale.outputs[0], trans.inputs["Color"])
     L.new(bump.outputs["Normal"], trans.inputs["Normal"])
     mix = N.new("ShaderNodeMixShader")
-    mix.inputs[0].default_value = P.leaf_translucency * 0.6
+    mix.inputs[0].default_value = P.leaf_translucency * 0.55
     L.new(bsdf.outputs[0], mix.inputs[1])
     L.new(trans.outputs[0], mix.inputs[2])
     out = N.new("ShaderNodeOutputMaterial")
