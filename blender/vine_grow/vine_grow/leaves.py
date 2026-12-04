@@ -1,7 +1,7 @@
 """Leaves along the vines.
 
-Heart-shaped blades (a blend of an oval and a cardioid, so the lobes at the
-base can be shallow or deep) on short petioles. They sit alternately left and
+Heart-shaped blades (two rounded lobes at the base, the petiole in the notch
+between them, a pointed tip; thin, faint palmate veins) on short petioles. They sit alternately left and
 right along the stems, face away from the body, cup, fold along the midrib
 and droop at the tip. Leaves on thin stems (toward the tips) are smaller and
 younger in colour. Every vertex is pushed out of the body.
@@ -14,23 +14,33 @@ from mathutils import Matrix, Vector
 from . import colonize
 from .mesh import tube
 
-N_ANG = 18  # outline segments
-N_RING = 4  # rings from the base to the margin
+N_RING = 4  # rings from the centre to the margin
 
 
-def _outline(phi, P):
-    """Distance from the petiole attachment to the margin at angle phi (0 = toward the tip), for length 1."""
-    c = math.cos(phi)
-    oval = max(0.0, c)
-    cardioid = 0.5 * (1.0 + c)
-    r = oval * (1.0 - P.leaf_lobe) + cardioid * P.leaf_lobe
-    r *= 1.0 + P.leaf_point * 0.35 * math.exp(-(phi / 0.3) ** 2)  # pointed tip
-    return r
+def _heart_outline(P):
+    """Closed heart outline (along, side) for a blade of length 1, petiole at (0, 0), tip at (1, 0).
+    The edge tapers from the widest part at the base to a pointed tip (leaf_point: how drawn-out),
+    and two round lobes hang below the petiole with the notch between them (leaf_lobe: how deep)."""
+    W = 0.5 * P.leaf_width                    # half width at the base
+    k = 0.75 + 0.7 * P.leaf_point             # >1: drawn-out tip, <1: blunter
+    rho = 0.5 * W                             # lobes reach from the edge in to the notch
+    depth = rho * 1.25 * P.leaf_lobe          # how far they hang below the petiole
+    sc = W - rho
+    right = []
+    n_side, n_lobe = 22, 12
+    for j in range(n_side):                   # tip -> base along the right edge
+        a = 1.0 - j / n_side
+        right.append((a, W * (1.0 - a ** 1.8) ** k))
+    for j in range(n_lobe + 1):               # lobe: outer side -> bottom -> into the notch
+        t = math.pi * j / n_lobe
+        right.append((-depth * math.sin(t), sc + rho * math.cos(t)))
+    right[-1] = (0.0, 0.0)                    # the notch
+    left = [(al, -sd) for al, sd in reversed(right[1:-1])]
+    return right + left
 
 
 def _blade(b, base, A, S, N, L, P, push, w, dist, col, rng):
-    """Blade with its base at `base`, midrib along A, face normal N."""
-    width = P.leaf_width
+    """Blade with its petiole notch at `base`, midrib along A, face normal N."""
     cup = P.leaf_cup
     fold = P.leaf_fold
     droop = P.leaf_droop
@@ -38,34 +48,34 @@ def _blade(b, base, A, S, N, L, P, push, w, dist, col, rng):
 
     def place(x, y):
         # x: along the midrib, y: to the side (both in units of L)
-        z = cup * 0.45 * y * y + fold * 0.35 * abs(y) - droop * 0.5 * x * x + wob * x * y
+        xx = max(x, 0.0)
+        z = cup * 0.45 * y * y + fold * 0.35 * abs(y) - droop * 0.5 * xx * xx + wob * x * y
         p = base + (A * x + S * y + N * z) * L
         return push(p)[0]
 
-    center = b.vert(place(0.0, 0.0), w, dist, 1.0)
-    b.uv_of[center] = (0.5, 0.0)
+    outline = _heart_outline(P)
+    cx = 0.3  # the heart is star-shaped around this point on the midrib
+    center = b.vert(place(cx, 0.0), w, dist, 1.0)
+    b.uv_of[center] = (0.5, cx)
     b.col_of[center] = col
-    # normalise so the blade length (base -> tip) is 1
-    tip = _outline(0.0, P)
     rings = []
     for k in range(1, N_RING + 1):
         t = k / N_RING
         ring = []
-        for j in range(N_ANG):
-            phi = -math.pi + math.tau * (j + 0.5) / N_ANG
-            r = _outline(phi, P) / tip * t
-            x, y = math.cos(phi) * r, math.sin(phi) * r * width
+        for al, sd in outline:
+            x, y = cx + (al - cx) * t, sd * t
             v = b.vert(place(x, y), w, dist, 1.0)
             b.uv_of[v] = (0.5 + y * 0.5, x)
             b.col_of[v] = col
             ring.append(v)
         rings.append(ring)
     first = rings[0]
-    for j in range(N_ANG):
-        b.faces.append((center, first[j], first[(j + 1) % N_ANG]))
+    n = len(outline)
+    for j in range(n):
+        b.faces.append((center, first[j], first[(j + 1) % n]))  # outline is counter-clockwise: faces N
     for r0, r1 in zip(rings[:-1], rings[1:]):
-        for j in range(N_ANG):
-            j2 = (j + 1) % N_ANG
+        for j in range(n):
+            j2 = (j + 1) % n
             b.faces.append((r0[j], r1[j], r1[j2], r0[j2]))
 
 

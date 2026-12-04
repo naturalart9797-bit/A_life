@@ -299,7 +299,7 @@ def material(target, P):
 
 
 def leaf_material(target, P):
-    """Green blade with lighter veins (from the leaf UVs), slightly translucent."""
+    """Green blade with thin, faint veins (from the leaf UVs), slightly translucent."""
     name = "VineGrow_Leaf_" + target.name
     mat = bpy.data.materials.get(name) or bpy.data.materials.new(name)
     try:
@@ -328,21 +328,38 @@ def leaf_material(target, P):
     uv.uv_map = "leaf_uv"
     sep = N.new("ShaderNodeSeparateXYZ")
     L.new(uv.outputs["UV"], sep.inputs[0])
-    x = math_node("ABSOLUTE", math_node("SUBTRACT", sep.outputs[0], value=0.5))  # 0 on the midrib
-    y = sep.outputs[1]  # 0 at the base -> 1 at the tip
-    midrib = math_node("LESS_THAN", x, value=0.018)
-    side = math_node("SINE", math_node("MULTIPLY", math_node("SUBTRACT", y, math_node("MULTIPLY", x, value=1.1)),
-                                       value=36.0))
-    side = math_node("MULTIPLY", math_node("GREATER_THAN", side, value=0.93),
-                     math_node("LESS_THAN", x, value=0.45))
-    veins = math_node("MAXIMUM", midrib, side)
-    light = math_node("ADD", math_node("MULTIPLY", veins, value=0.7), value=1.0)
+    # Leaf coordinates: side (0 on the midrib, + to either edge) and along (0 at the petiole notch,
+    # 1 at the tip). Veins as on a vine leaf: a thin midrib and a few thin palmate veins fanning out
+    # from the notch, only slightly lighter than the blade.
+    side = math_node("MULTIPLY", math_node("ABSOLUTE", math_node("SUBTRACT", sep.outputs[0], value=0.5)),
+                     value=2.0)
+    along = sep.outputs[1]
+    comb = N.new("ShaderNodeCombineXYZ")
+    L.new(side, comb.inputs[0])
+    L.new(along, comb.inputs[1])
+    rlen = N.new("ShaderNodeVectorMath")
+    rlen.operation = "LENGTH"
+    L.new(comb.outputs[0], rlen.inputs[0])
+    r = rlen.outputs["Value"]
+    ang = math_node("ARCTAN2", side, along)  # 0 along the midrib, pi/2 straight to the side
+    thin = math_node("MULTIPLY", math_node("SUBTRACT", math_node("MULTIPLY", r, value=-1.0), value=-1.0),
+                     value=0.011)  # line half-width, tapering toward the margin
+    veins = None
+    for a_k, reach in ((0.0, 0.97), (0.6, 0.75), (1.15, 0.55), (1.8, 0.4), (2.4, 0.3)):
+        dist = math_node("MULTIPLY", math_node("ABSOLUTE", math_node("SINE", math_node("SUBTRACT", ang,
+                                                                                          value=a_k))), r)
+        line = math_node("MULTIPLY", math_node("LESS_THAN", dist, thin), math_node("LESS_THAN", r, value=reach))
+        line = math_node("MULTIPLY", line, math_node("LESS_THAN", math_node("ABSOLUTE", math_node(
+            "SUBTRACT", ang, value=a_k)), value=0.8))  # this ray only, not its opposite
+        veins = line if veins is None else math_node("MAXIMUM", veins, line)
+    light = math_node("ADD", math_node("MULTIPLY", veins, value=0.22), value=1.0)
     scale = N.new("ShaderNodeVectorMath")
     scale.operation = "SCALE"
     L.new(col.outputs["Color"], scale.inputs[0])
     L.new(light, scale.inputs["Scale"])
     bump = N.new("ShaderNodeBump")
-    bump.inputs["Strength"].default_value = 0.25
+    bump.inputs["Strength"].default_value = 0.04
+    bump.invert = True  # veins slightly sunken into the blade
     L.new(veins, bump.inputs["Height"])
     bsdf = N.new("ShaderNodeBsdfPrincipled")
     bsdf.inputs["Roughness"].default_value = P.leaf_roughness
