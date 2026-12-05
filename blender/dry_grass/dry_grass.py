@@ -18,7 +18,7 @@
 bl_info = {
     "name": "Dry Grass Generator (乾燥地の草)",
     "author": "A_life",
-    "version": (2, 0, 0),
+    "version": (2, 1, 0),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > 乾燥草",
     "description": "自重でしなる葉をもつ、乾燥地の草を 1 株ずつ軽いメッシュで生成する",
@@ -45,14 +45,15 @@ SETTINGS = {
     "seed": ("int", 1, 0, 1_000_000, "シード", "乱数シード。同じ値なら同じ形になる"),
     "random_seed": ("bool", True, None, None, "毎回ちがう形", "生成するたびにシードを変える (使ったシードは上の欄に残る)"),
     # 形
-    "height": ("float", 0.4, 0.05, 3.0, "葉の長さ", "葉のおおよその長さ (m)"),
-    "blade_count": ("int", 28, 1, 500, "葉の数", "1 株の葉の数"),
-    "blade_width": ("float", 0.009, 0.001, 0.1, "葉の幅", "葉の最大幅 (m)"),
-    "spread": ("float", 35.0, 0.0, 85.0, "広がり", "外側の葉が付け根で垂直から開く角度 (度)"),
-    "base_radius": ("float", 0.025, 0.0, 0.5, "株元の半径", "葉が生え出る株元の半径 (m)"),
-    "length_variation": ("float", 0.4, 0.0, 1.0, "長さのばらつき", "葉ごとの長さのばらつき"),
+    "height": ("float", 0.7, 0.05, 3.0, "葉の長さ", "いちばん長い葉のおおよその長さ (m)"),
+    "blade_count": ("int", 11, 1, 200, "葉の数", "1 株の葉の数"),
+    "shoots": ("int", 3, 1, 20, "芽の数", "葉をまとめて出す芽 (分げつ) の数。葉は芽ごとに左右交互に出る"),
+    "blade_width": ("float", 0.01, 0.001, 0.1, "葉の幅", "葉の最大幅 (m)"),
+    "spread": ("float", 18.0, 0.0, 85.0, "傾き", "芽と葉が垂直から傾く角度の目安 (度)"),
+    "base_radius": ("float", 0.02, 0.0, 0.5, "株元の半径", "芽が生え出る株元の半径 (m)"),
+    "variation": ("float", 0.7, 0.0, 1.0, "ばらつき", "葉ごとの長さ・傾き・しなり・曲がりのばらつき"),
     # しなり
-    "droop": ("float", 1.0, 0.0, 4.0, "しなり (重力)", "葉が自重で垂れる強さ。傾いた葉ほど、先へ行くほど垂れる"),
+    "droop": ("float", 0.6, 0.0, 4.0, "しなり (重力)", "葉が自重で垂れる強さ。傾いた葉ほど、先へ行くほど垂れる"),
     "twist": ("float", 0.4, 0.0, 2.0, "ねじれ", "葉が長さ方向にねじれる量"),
     "fold": ("float", 0.25, 0.0, 1.0, "葉の折れ (V字)", "葉が中央の脈で V 字に折れる深さ (0 で平ら)"),
     "segments": ("int", 12, 3, 40, "葉の分割数", "1 枚の葉の長さ方向の分割数。小さいほど軽いがカクカクする"),
@@ -111,7 +112,7 @@ def any_perpendicular(v):
     return v.cross(other).normalized()
 
 
-def blade_curve(start, out, elev0, length, n, droop, wind_vec):
+def blade_curve(start, out, elev0, length, n, droop, wind_vec, curl=0.0):
     """自重でしなる葉の中心線。
 
     角度 a は垂直からの傾き。重力によるしなりは、葉が水平に近いほど (sin a) 強く、
@@ -123,9 +124,11 @@ def blade_curve(start, out, elev0, length, n, droop, wind_vec):
     ds = 1.0 / n
     for k in range(n):
         t = (k + 0.5) / n
-        a += droop * 2.2 * (0.15 + math.sin(max(a, 0.05))) * (0.25 + t) * ds
+        a += droop * 3.0 * (0.1 + math.sin(max(a, 0.05))) * (0.05 + t * t * 1.5) * ds  # 根元は硬く、先ほどしなる
         a = min(a, math.radians(170.0))
-        d = UP * math.cos(a) + out * math.sin(a) + wind_vec * (t * t)
+        o = Vector((out.x * math.cos(curl * t) - out.y * math.sin(curl * t),
+                    out.x * math.sin(curl * t) + out.y * math.cos(curl * t), 0.0))  # 横へゆるく曲がる
+        d = UP * math.cos(a) + o * math.sin(a) + wind_vec * (t * t)
         d.normalize()
         p = p + d * (length / n)
         if p.z < 0.0:
@@ -186,20 +189,41 @@ def build_mesh(s):
     wa = math.radians(s.wind_dir)
     wind = Vector((math.cos(wa), math.sin(wa), 0.0)) * s.wind
     spread = math.radians(s.spread)
+    v = s.variation
     n = s.segments
-    for _ in range(s.blade_count):
-        r = math.sqrt(rng.random())
+    # 株全体が少し片側に傾く (完全な放射状にしない)
+    lean_az = rng.uniform(0.0, math.tau)
+    lean = Vector((math.cos(lean_az), math.sin(lean_az), 0.0)) * (rng.uniform(0.0, 0.35) * v)
+    # 芽 (分げつ): それぞれ株元の別の場所から、別の向きへ少し傾いて立つ
+    shoots = []
+    for _ in range(max(1, s.shoots)):
+        r = math.sqrt(rng.random()) * s.base_radius
         az = rng.uniform(0.0, math.tau)
-        out = Vector((math.cos(az), math.sin(az), 0.0))
-        base = out * (r * s.base_radius)
+        pos = Vector((math.cos(az), math.sin(az), 0.0)) * r
+        tilt_dir = Vector((math.cos(az), math.sin(az), 0.0)) * rng.uniform(0.2, 1.0) + lean
+        tilt_dir = tilt_dir.normalized() if tilt_dir.length > 1e-6 else Vector((1.0, 0.0, 0.0))
+        plane = rng.uniform(0.0, math.pi)  # 葉が左右交互に並ぶ面の向き
+        shoots.append([pos, tilt_dir, plane, rng.uniform(0.6, 1.0), 0])
+    for b in range(s.blade_count):
+        sh = shoots[b % len(shoots)] if b < len(shoots) else rng.choice(shoots)
+        pos, tilt_dir, plane, vigor, k = sh
+        sh[4] += 1
         dead = rng.random() < s.dead_ratio
-        # 内側の葉ほど立ち、外側ほど開く
-        elev0 = spread * (0.15 + 0.85 * r) * rng.uniform(0.6, 1.15)
-        length = s.height * rng.uniform(1.0 - s.length_variation, 1.0)
-        droop = s.droop * rng.uniform(0.7, 1.3) * (1.6 if dead else 1.0)  # 枯れ葉は張りがなく垂れる
-        pts = blade_curve(base, out, elev0, length, n, droop, wind * (0.5 if dead else 1.0))
+        # 芽の中で外側 (古い) の葉ほど長く・よく傾き・垂れる。内側の若い葉は短く立つ
+        age = 1.0 / (1.0 + k * 0.6) if k else 1.0
+        side = 1.0 if k % 2 == 0 else -1.0
+        pdir = Vector((math.cos(plane), math.sin(plane), 0.0)) * side
+        out = (tilt_dir * 0.6 + pdir * age + Vector((rng.gauss(0, 1), rng.gauss(0, 1), 0.0)) * 0.3 * v)
+        out = out.normalized() if out.length > 1e-6 else tilt_dir
+        elev0 = spread * (0.3 + 0.9 * age) * lerp(1.0, rng.uniform(0.2, 1.8), v)
+        lf = lerp(1.0, rng.uniform(0.35, 1.0), v) * vigor * (0.55 + 0.45 * age)
+        length = s.height * lf
+        droop = s.droop * lerp(1.0, rng.uniform(0.2, 1.8), v) * (0.6 + 0.6 * age) * (1.6 if dead else 1.0)
+        curl = rng.gauss(0.0, 0.5) * v
+        base = pos + UP * (s.height * 0.04 * (1.0 - age) * rng.random())  # 若い葉は鞘の少し上から出る
+        pts = blade_curve(base, out, elev0, length, n, droop, wind * (0.5 if dead else 1.0), curl)
         # 幅: 付け根で細く、3 割ほどで最大、先へ向かってとがる
-        width = s.blade_width * rng.uniform(0.75, 1.2)
+        width = s.blade_width * lerp(1.0, rng.uniform(0.6, 1.25), v) * (0.75 + 0.25 * age)
         widths = [width * min(1.0, 0.4 + 2.0 * (i / n)) * (1.0 - i / n) ** 0.7 for i in range(n + 1)]
         # 色
         if dead:
@@ -349,7 +373,7 @@ class DRYGRASS_OT_add(bpy.types.Operator):
 
 
 PANEL_LAYOUT = (
-    ("形", ("height", "blade_count", "blade_width", "spread", "base_radius", "length_variation")),
+    ("形", ("height", "blade_count", "shoots", "blade_width", "spread", "base_radius", "variation")),
     ("しなり", ("droop", "twist", "fold", "segments")),
     ("色", ("green", "tip_dry", "dead_ratio")),
     ("風", ("wind", "wind_dir")),
@@ -436,8 +460,8 @@ def setup_preview(scene, height, samples=32, resolution=1000):
     cam = bpy.data.objects.new("Preview_Camera", bpy.data.cameras.new("Preview_Camera"))
     cam.data.lens = 50
     h = height
-    cam.location = (h * 0.9, -h * 2.2, h * 0.75)
-    target = Vector((0, 0, h * 0.3))
+    cam.location = (h * 0.7, -h * 1.7, h * 0.55)
+    target = Vector((0, 0, h * 0.38))
     cam.rotation_euler = (target - cam.location).to_track_quat("-Z", "Y").to_euler()
     scene.collection.objects.link(cam)
     scene.camera = cam
