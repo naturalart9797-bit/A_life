@@ -15,10 +15,7 @@ flower_v031 → flower_v032: 空に雲のボリュームを足す
       形の変化 : 1 フレームで形が変わる速さ
     雲の底と天辺の高さは cloud_volume の箱の下面と上面 (箱を動かす・拡大すると変わる)
   - EEVEE のボリューム設定: 自分の影 (セルフシャドウ) をオン、解像度を上げる
-  - コンポジット: 雲はミストパスに奥行きを書かないので、そのままでは空と同じ 80% の霞がかかる。
-    また Kirsch の黒い輪郭線が雲のもこもこにかかると、雲がリアルに見えない。
-    ビューレイヤー cloud_alpha (雲だけ、光を吸収するだけの黒い雲として描く) から
-    雲の不透明度を作り、雲の所だけ霞を CLOUD_HAZE まで弱め、輪郭線を消す。それ以外の所は今までと同じ
+  - コンポジットは変えない
 
 使い方: blender -b flower_v031.blend --python add_clouds.py -- flower_v032.blend
 """
@@ -39,11 +36,9 @@ SUN_ELEVATION = 12.0                  # Sky Texture と同じ
 SUN_COLOR = (1.0, 0.42, 0.45)
 SUN_STRENGTH = 150.0                  # 強い太陽 + 暗めの雲の色 = 日なたと影のコントラスト
 CLOUD_TINT = (0.45, 0.42, 0.44, 1.0)  # 雲の地の色 (わずかに赤紫)
-CLOUD_HAZE = 0.25                     # 雲にかける霞の量 (空は 0.8)
 NEAR_FADE = (150.0, 200.0)            # カメラからこの距離までの雲は消す
 TILE_SIZE = '2'
 EDGE_SOFT = 0.12                      # 雲の縁の柔らかさ
-INK_SPREAD = 0.006                    # 輪郭線を消す範囲を雲の外へ広げる幅 (画面の幅に対する割合)
 
 
 def node(nt, kind, loc, label=None, **inputs):
@@ -247,34 +242,23 @@ def make_density_group(hole, cam):
 
 
 def make_material(hole, cam):
-    """cloud_mtl: 雲の形 (cloud_density) → Principled Volume
-    ビューレイヤー cloud_alpha では (属性 cloud_alpha = 1)、光を吸収するだけの黒い雲になる (不透明度を測る用)"""
+    """cloud_mtl: 雲の形 (cloud_density) → Principled Volume"""
     grp = make_density_group(hole, cam)
     m = bpy.data.materials.get('cloud_mtl') or bpy.data.materials.new('cloud_mtl')
     m.use_nodes = True
     nt = m.node_tree
     nt.nodes.clear()
     L = nt.links.new
-    out = node(nt, 'ShaderNodeOutputMaterial', (600, 0))
+    out = node(nt, 'ShaderNodeOutputMaterial', (400, 0))
     g = node(nt, 'ShaderNodeGroup', (-300, 0))
     g.node_tree = grp
     g.name = g.label = '雲の形'
-    vol = node(nt, 'ShaderNodeVolumePrincipled', (50, 150))
+    vol = node(nt, 'ShaderNodeVolumePrincipled', (50, 0))
     vol.inputs['Color'].default_value = CLOUD_TINT
     vol.inputs['Anisotropy'].default_value = 0.55   # 逆光で縁が光る (シルバーライニング)
     vol.inputs['Absorption Color'].default_value = (0.0, 0.0, 0.0, 1.0)
-    ab = node(nt, 'ShaderNodeVolumeAbsorption', (50, -250))
-    ab.inputs['Color'].default_value = (0.0, 0.0, 0.0, 1.0)
-    at = node(nt, 'ShaderNodeAttribute', (50, 350))
-    at.attribute_type = 'VIEW_LAYER'
-    at.attribute_name = 'cloud_alpha'
-    mx = node(nt, 'ShaderNodeMixShader', (380, 0))
     L(g.outputs['Density'], vol.inputs['Density'])
-    L(g.outputs['Density'], ab.inputs['Density'])
-    L(at.outputs['Fac'], mx.inputs['Fac'])
-    L(vol.outputs['Volume'], mx.inputs[1])
-    L(ab.outputs['Volume'], mx.inputs[2])
-    L(mx.outputs['Shader'], out.inputs['Volume'])
+    L(vol.outputs['Volume'], out.inputs['Volume'])
     return m
 
 
@@ -320,9 +304,6 @@ def main(out_path):
     hole.scale = (40.0, 40.0, (b - a).length / 2)
 
     box = make_box('cloud_volume', LAYER_MIN, LAYER_MAX, col)
-    old = bpy.data.materials.get('cloud_alpha_mtl')
-    if old:
-        bpy.data.materials.remove(old)
     box.data.materials.clear()
     box.data.materials.append(make_material(hole, cam))
     box.display_type = 'BOUNDS'
@@ -352,98 +333,8 @@ def main(out_path):
     ee.volumetric_shadow_samples = 32
     ee.volumetric_ray_depth = 16
 
-    alpha_layer(sc, col)
-    comp_clouds(sc)
     bpy.ops.wm.save_as_mainfile(filepath=out_path, compress=True, relative_remap=False)
     print('[clouds] saved', out_path)
-
-
-def alpha_layer(sc, col):
-    """ビューレイヤー cloud_alpha: Clouds だけを、光を吸収するだけの黒い雲で描く
-    (カスタムプロパティ cloud_alpha = 1 を cloud_mtl の Attribute ノードが読む)
-    Image = 空 × 雲の透過率、Environment = 空 → 雲の不透明度 = 1 − Image / Environment"""
-    vl = sc.view_layers.get('cloud_alpha') or sc.view_layers.new('cloud_alpha')
-    vl.use_pass_environment = True
-    vl['cloud_alpha'] = 1.0
-    for lc in vl.layer_collection.children:
-        lc.exclude = lc.collection != col
-    main_vl = sc.view_layers[0]
-    for lc in main_vl.layer_collection.children:
-        if lc.collection == col:
-            lc.exclude = False
-
-
-def comp_clouds(sc):
-    """コンポジット: 雲の所だけ、霞を弱め、輪郭線 (Kirsch) を消す
-      雲の不透明度 α = 1 − (cloud_alpha の Image) / (cloud_alpha の Environment)
-      Mix.003 (霞)   の Factor × (1 − α × (1 − CLOUD_HAZE / 0.8))
-      Mix.002 (黒線) と Mix (焼き込み) の Factor × (1 − 外へ広げた α)
-    """
-    nt = sc.compositing_node_group
-    N, L = nt.nodes, nt.links
-    rl = next(n for n in N if n.bl_idname == 'CompositorNodeRLayers')
-    x, y = rl.location.x, rl.location.y - 750
-    fr = N.new('NodeFrame')
-    fr.label = '雲の不透明度'
-    ra = N.new('CompositorNodeRLayers')
-    ra.layer = 'cloud_alpha'
-    ra.location = (x, y)
-    bw_i = N.new('CompositorNodeRGBToBW')
-    bw_i.location = (x + 250, y)
-    L.new(ra.outputs['Image'], bw_i.inputs[0])
-    bw_e = N.new('CompositorNodeRGBToBW')
-    bw_e.location = (x + 250, y - 120)
-    L.new(ra.outputs['Env'] if 'Env' in ra.outputs else ra.outputs['Environment'], bw_e.inputs[0])
-    div = N.new('ShaderNodeMath')
-    div.operation = 'DIVIDE'
-    div.location = (x + 430, y)
-    L.new(bw_i.outputs[0], div.inputs[0])
-    L.new(bw_e.outputs[0], div.inputs[1])
-    alpha = N.new('ShaderNodeMath')
-    alpha.operation = 'SUBTRACT'
-    alpha.use_clamp = True
-    alpha.inputs[0].default_value = 1.0
-    alpha.location = (x + 610, y)
-    L.new(div.outputs[0], alpha.inputs[1])
-    # 輪郭線を消す用: 外へ広げる (Kirsch の線は雲の外側にも出るため)
-    bl = N.new('CompositorNodeBlur')
-    bl.location = (x + 790, y - 150)
-    px = sc.render.resolution_x
-    r = max(2, round(px * INK_SPREAD))
-    if 'Size' in bl.inputs:
-        bl.inputs['Size'].default_value = (r, r)
-    L.new(alpha.outputs[0], bl.inputs['Image'])
-    gain = N.new('ShaderNodeMath')
-    gain.operation = 'MULTIPLY'
-    gain.use_clamp = True
-    gain.inputs[1].default_value = 3.0
-    gain.location = (x + 990, y - 150)
-    L.new(bl.outputs['Image'], gain.inputs[0])
-    for n in (ra, bw_i, bw_e, div, alpha, bl, gain):
-        n.parent = fr
-    masks = {'sharp': alpha.outputs[0], 'wide': gain.outputs[0]}
-
-    def scale_factor(mix, lo, loc, mask):
-        """mix の Factor を × (1 − マスク × (1 − lo)) にする"""
-        src = next(l for l in L if l.to_node == mix and l.to_socket.name == 'Factor')
-        a = src.from_socket
-        L.remove(src)
-        k = N.new('ShaderNodeMapRange')
-        k.location = loc
-        k.inputs['To Min'].default_value = 1.0
-        k.inputs['To Max'].default_value = lo
-        L.new(mask, k.inputs['Value'])
-        m = N.new('ShaderNodeMath')
-        m.operation = 'MULTIPLY'
-        m.location = (loc[0] + 180, loc[1])
-        L.new(a, m.inputs[0])
-        L.new(k.outputs['Result'], m.inputs[1])
-        L.new(m.outputs[0], mix.inputs['Factor'])
-
-    for name, lo, mk in (('Mix.003', CLOUD_HAZE / 0.8, 'sharp'), ('Mix.002', 0.0, 'wide'),
-                         ('Mix', 0.0, 'wide')):
-        mix = N[name]
-        scale_factor(mix, lo, (mix.location.x - 380, mix.location.y - 260), masks[mk])
 
 
 if __name__ == '__main__':
