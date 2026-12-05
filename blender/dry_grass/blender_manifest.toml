@@ -1,0 +1,13 @@
+schema_version = "1.0.0"
+
+id = "dry_grass"
+version = "1.0.0"
+name = "Dry Grass Generator"
+tagline = "Generate arid-land grass clumps one at a time"
+maintainer = "A_life"
+type = "add-on"
+
+blender_version_min = "4.2.0"
+
+license = ["SPDX:MIT"]
+tags = ["Add Mesh", "Object"]
