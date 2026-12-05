@@ -11,7 +11,7 @@ import sys
 MIST_START = 32.0
 MIST_DEPTH = 28.0
 MAX_AMOUNT = 0.8
-BG_COLOR = (0.0, 0.0, 0.0, 1.0)
+BG_COLOR = (0.25, 0.21, 0.32, 1.0)   # 空気の色 (遠くと背景がこの色にまとまる)
 
 
 def main(out_path):
