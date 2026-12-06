@@ -13,7 +13,7 @@ flower_v031 → flower_v032: 空に雲のボリュームを足す
       Mapping の Location X / Noise の W : ドライバー (風で流れる / 形が変わる)
   - コンポジット: 雲には輪郭線を出さない
       Volume Direct パス (雲だけが持つ) → Blur → Color Ramp (雲 = 黒) を、
-      輪郭線の Color Ramp.001 と Color Ramp の後ろに Multiply で掛ける
+      輪郭線の Color Ramp.001 の後ろに Multiply で掛ける (Mix.002 の Factor)
 
 使い方: blender -b flower_v031.blend --python add_clouds.py -- flower_v032.blend
 """
@@ -140,7 +140,7 @@ def make_box(name, lo, hi, col):
 
 
 def comp_no_outline(sc):
-    """雲の所は輪郭線 (Color Ramp.001 → Mix.002、Color Ramp → Mix) を 0 にする"""
+    """雲の所は黒い輪郭線 (Color Ramp.001 → Mix.002) だけを 0 にする。ほかのルックはそのまま"""
     sc.view_layers[0].eevee.use_pass_volume_direct = True
     nt = sc.compositing_node_group
     N, L = nt.nodes, nt.links
@@ -156,13 +156,12 @@ def comp_no_outline(sc):
     e[0].position, e[0].color = 0.0, (1, 1, 1, 1)
     e[1].position, e[1].color = 0.003, (0, 0, 0, 1)
     L.new(blur.outputs['Image'], ramp.inputs['Fac'])
-    for src, mix in (('Color Ramp.001', 'Mix.002'), ('Color Ramp', 'Mix')):
-        mul = N.new('ShaderNodeMath')
-        mul.operation = 'MULTIPLY'
-        mul.location = (N[mix].location.x - 200, N[mix].location.y - 200)
-        L.new(N[src].outputs['Color'], mul.inputs[0])
-        L.new(ramp.outputs['Color'], mul.inputs[1])
-        L.new(mul.outputs[0], N[mix].inputs['Factor'])
+    mul = N.new('ShaderNodeMath')
+    mul.operation = 'MULTIPLY'
+    mul.location = (N['Mix.002'].location.x - 200, N['Mix.002'].location.y - 200)
+    L.new(N['Color Ramp.001'].outputs['Color'], mul.inputs[0])
+    L.new(ramp.outputs['Color'], mul.inputs[1])
+    L.new(mul.outputs[0], N['Mix.002'].inputs['Factor'])
 
 
 def main(out_path):

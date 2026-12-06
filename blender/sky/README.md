@@ -25,6 +25,6 @@ blender -b flower_v031.blend --python blender/sky/add_clouds.py -- flower_v032.b
 
 ## コンポジット
 
-雲に輪郭線を出さないため、次だけ足しています。
+ルックは v031 と同じです。雲に黒い輪郭線を出さないため、次だけ足しています。
 
-Render Layers の Volume Direct → Blur → Color Ramp（雲の所 = 黒）を、Color Ramp.001 と Color Ramp の出力に Multiply で掛けて、Mix.002 と Mix の Factor へ。
+Render Layers の Volume Direct → Blur → Color Ramp（雲の所 = 黒）を、Color Ramp.001 の出力に Multiply で掛けて Mix.002 の Factor へ。
