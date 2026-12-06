@@ -11,8 +11,8 @@ flower_v031 → flower_v032: 空に雲のボリュームを足す
       Multiply (濃さ)        : 雲の濃さ
       Float Curve (高さ)     : 箱の下から上へ、雲のできにくさ。底はゆるやかに減らして、直線で切れないようにする
       Mapping の Location X / Noise の W : ドライバー (風で流れる / 形が変わる)
-  - コンポジット: 雲には輪郭線を出さない
-      Volume Direct パス (雲だけが持つ) → Blur → Color Ramp (雲 = 黒) を、
+  - コンポジット: 空 (背景) には黒い輪郭線を出さない。物のふちの線はそのまま
+      Depth パス < 100000 (物がある所) → Dilate/Erode (OUTLINE_KEEP ピクセル広げる) を、
       輪郭線の Color Ramp.001 の後ろに Multiply で掛ける (Mix.002 の Factor)
 
 使い方: blender -b flower_v031.blend --python add_clouds.py -- flower_v032.blend
@@ -33,6 +33,7 @@ SUN_ELEVATION = 12.0
 SUN_COLOR = (1.0, 0.42, 0.45)
 SUN_STRENGTH = 150.0
 CLOUD_TINT = (0.45, 0.42, 0.44, 1.0)
+OUTLINE_KEEP = 8                               # 物のふちから空側へ、輪郭線を残す幅 (ピクセル)
 
 
 def new(nt, kind, x, y, label=None):
@@ -140,27 +141,28 @@ def make_box(name, lo, hi, col):
 
 
 def comp_no_outline(sc):
-    """雲の所は黒い輪郭線 (Color Ramp.001 → Mix.002) だけを 0 にする。ほかのルックはそのまま"""
-    sc.view_layers[0].eevee.use_pass_volume_direct = True
+    """空 (背景) には黒い輪郭線 (Color Ramp.001 → Mix.002) を出さない。物のふちの線はそのまま
+      Depth < 100000 (= 物がある所。空の Depth はとても大きい) → Dilate/Erode で数ピクセル広げる
+      → Color Ramp.001 に Multiply"""
+    sc.view_layers[0].use_pass_z = True
     nt = sc.compositing_node_group
     N, L = nt.nodes, nt.links
     rl = next(n for n in N if n.bl_idname == 'CompositorNodeRLayers')
     x, y = rl.location.x + 250, rl.location.y - 600
-    blur = N.new('CompositorNodeBlur')
-    blur.location = (x, y)
-    blur.inputs['Size'].default_value = (12, 12)
-    L.new(rl.outputs['Volume Direct'], blur.inputs['Image'])
-    ramp = N.new('ShaderNodeValToRGB')
-    ramp.location = (x + 200, y)
-    e = ramp.color_ramp.elements
-    e[0].position, e[0].color = 0.0, (1, 1, 1, 1)
-    e[1].position, e[1].color = 0.003, (0, 0, 0, 1)
-    L.new(blur.outputs['Image'], ramp.inputs['Fac'])
+    lt = N.new('ShaderNodeMath')
+    lt.operation = 'LESS_THAN'
+    lt.inputs[1].default_value = 100000.0
+    lt.location = (x, y)
+    L.new(rl.outputs['Depth'], lt.inputs[0])
+    de = N.new('CompositorNodeDilateErode')
+    de.inputs['Size'].default_value = OUTLINE_KEEP
+    de.location = (x + 200, y)
+    L.new(lt.outputs[0], de.inputs['Mask'])
     mul = N.new('ShaderNodeMath')
     mul.operation = 'MULTIPLY'
     mul.location = (N['Mix.002'].location.x - 200, N['Mix.002'].location.y - 200)
     L.new(N['Color Ramp.001'].outputs['Color'], mul.inputs[0])
-    L.new(ramp.outputs['Color'], mul.inputs[1])
+    L.new(de.outputs['Mask'], mul.inputs[1])
     L.new(mul.outputs[0], N['Mix.002'].inputs['Factor'])
 
 
