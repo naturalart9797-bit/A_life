@@ -93,8 +93,11 @@ def grow(start, direction, length, r0, r1, s, rng, *, gravity=0.0, spread_dir=No
     n_tip = max(1, int(n * region))
     tighten = min(s.tip_tighten * _vary(rng, irr, 0.7, 0.5), 0.85)
     curl_pow = 1.0 + rng.uniform(-0.4, 1.2) * irr                  # 巻き始めの急さ
-    axis_drift = rng.uniform(-2.5, 2.5) * irr                       # 巻きが平面にならない
-    kink_rate = 0.45 * irr                                          # 1m あたりの急な折れ
+    axis_drift = rng.uniform(-0.8, 0.8) * irr                       # 巻きがわずかに立体的に
+    bend_rate = 0.3 * irr                                           # 1m あたりの大きな曲がりの発生率
+    bend_axis = None
+    bend_left = 0
+    bend_step = 0.0
     freq = _vary(rng, irr, 0.4, 0.6) / max(s.wander_scale, 0.05)
     off = _rand_offset(rng)
     off2 = _rand_offset(rng)
@@ -116,16 +119,22 @@ def grow(start, direction, length, r0, r1, s, rng, *, gravity=0.0, spread_dir=No
             break
 
         # 大きなうねり＋細かな揺れ
-        nv = noise.noise_vector(p * freq + off) + noise.noise_vector(p * freq * 3.1 + off2) * (0.45 * irr)
+        nv = noise.noise_vector(p * freq + off) + noise.noise_vector(p * freq * 2.7 + off2) * (0.12 * irr)
         d = d + nv * (wander * seg * 1.3)
         if spread_dir is not None and spread > 0.0:
             d = d + spread_dir * (spread * seg * (1.0 - _smoothstep(0.0, 0.5, t)))
         d = d + UP * (gravity * seg * 0.3)
         d.normalize()
 
-        # ときどき急に折れ曲がる
-        if rng.random() < kink_rate * seg:
-            d = Quaternion(_perp(d, rng), math.radians(rng.uniform(12.0, 40.0)) * irr) @ d
+        # ときどき大きく曲がる（一瞬で折れず、ある程度の長さをかけてなめらかに）
+        if bend_left <= 0 and rng.random() < bend_rate * seg:
+            bend_axis = _perp(d, rng)
+            steps = max(2, int(rng.uniform(0.8, 2.2) / seg))
+            bend_step = math.radians(rng.uniform(20.0, 60.0)) * irr / steps
+            bend_left = steps
+        if bend_left > 0:
+            d = Quaternion(bend_axis, bend_step) @ d
+            bend_left -= 1
 
         # 巻き軸はゆっくりねじれる（螺旋・S 字・フック状などに変化）
         axis = Quaternion(d, axis_drift * seg) @ axis
@@ -178,6 +187,9 @@ def grow_children(parent, level, s, rng, out, parent_len, gravity=None):
         if length < s.step_length * 6:
             continue
         r0 = pr * rng.uniform(0.35, 0.75)
+        length = min(length, r0 * s.slenderness)          # 細い枝ほど短く
+        if length < s.step_length * 6:
+            continue
         g = g0 - 0.2 * level + rng.uniform(-0.6, 0.4) * irr
         pts = grow(pos - tan * pr * 0.3, d, length, r0, s.tip_radius, s, rng, gravity=g)
         out.append(pts)
@@ -258,7 +270,7 @@ def build_tree_paths(s, seed):
             d = (out_dir * 0.75 + Vector((0.0, 0.0, -rng.uniform(0.35, 0.9)))).normalized()
             rlen = s.root_length * _vary(rng, irr, 0.65, 0.7)
             root = grow(trunk[0][0], d, rlen, trunk[0][1], s.tip_radius, s, rng,
-                        gravity=-0.2, floor_z=-trunk[0][1] * 0.6, curl=s.curl * 0.8)
+                        gravity=-0.35, floor_z=-trunk[0][1] * 2.5, curl=s.curl * 0.8)
             if rng.random() < 0.5 * irr and s.roots:
                 fork = []
                 grow_children(root, max(s.branch_levels, 1), s, rng, fork, rlen, -0.4)
@@ -367,6 +379,10 @@ def _mix(nt, blend, loc, fac, a, b):
 
 
 def build_material(s):
+    """
+    向きに依存しない樹皮：細かなしわ（ノイズ）＋縦にやや長い樹皮のひび（ボロノイの境界）。
+    融合メッシュは UV を持たないので、オブジェクト座標だけで破綻しない模様にする。
+    """
     mat = bpy.data.materials.get(MAT_NAME) or bpy.data.materials.new(MAT_NAME)
     mat.use_nodes = True
     bc = s.bark_color
@@ -376,57 +392,89 @@ def build_material(s):
     L = nt.links.new
 
     out = nt.nodes.new("ShaderNodeOutputMaterial")
-    out.location = (1100, 0)
+    out.location = (1200, 0)
     bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
-    bsdf.location = (800, 0)
+    bsdf.location = (900, 0)
     L(bsdf.outputs["BSDF"], out.inputs["Surface"])
 
     tc = nt.nodes.new("ShaderNodeTexCoord")
-    tc.location = (-1100, 0)
-
-    # 筋に沿った繊維（UV の長さ方向＝カーブの進行方向）
+    tc.location = (-1300, 0)
     mapping = nt.nodes.new("ShaderNodeMapping")
-    mapping.location = (-900, 200)
-    mapping.inputs["Scale"].default_value = (1.0, 6.0, 1.0)
+    mapping.location = (-1100, 0)
+    mapping.inputs["Scale"].default_value = (1.0, 1.0, 0.3)    # 縦に引き伸ばした樹皮
     L(tc.outputs["Object"], mapping.inputs["Vector"])
+    vec = mapping.outputs["Vector"]
 
-    fiber = nt.nodes.new("ShaderNodeTexWave")
-    fiber.location = (-650, 250)
-    fiber.wave_type = "BANDS"
-    fiber.bands_direction = "Z"
-    fiber.inputs["Scale"].default_value = 6.0
-    fiber.inputs["Distortion"].default_value = 9.0
-    fiber.inputs["Detail"].default_value = 8.0
-    fiber.inputs["Detail Scale"].default_value = 2.0
-    L(tc.outputs["Object"], fiber.inputs["Vector"])
+    # 細かなしわ
+    wrinkle = nt.nodes.new("ShaderNodeTexNoise")
+    wrinkle.location = (-800, 300)
+    wrinkle.inputs["Scale"].default_value = 14.0
+    wrinkle.inputs["Detail"].default_value = 10.0
+    wrinkle.inputs["Roughness"].default_value = 0.6
+    wrinkle.inputs["Distortion"].default_value = 3.0
+    L(vec, wrinkle.inputs["Vector"])
 
+    # 樹皮のひび
+    plates = nt.nodes.new("ShaderNodeTexVoronoi")
+    plates.location = (-800, 0)
+    plates.feature = "DISTANCE_TO_EDGE"
+    plates.inputs["Scale"].default_value = 7.0
+    if "Randomness" in plates.inputs:
+        plates.inputs["Randomness"].default_value = 1.0
+    warp = nt.nodes.new("ShaderNodeTexNoise")
+    warp.location = (-1000, -250)
+    warp.inputs["Scale"].default_value = 3.0
+    warp.inputs["Detail"].default_value = 8.0
+    wmix = _mix(nt, "LINEAR_LIGHT", (-800, -250), 0.3, vec, warp.outputs["Color"])
+    L(tc.outputs["Object"], warp.inputs["Vector"])
+    L(wmix, plates.inputs["Vector"])
+    crack = nt.nodes.new("ShaderNodeMapRange")
+    crack.location = (-550, 0)
+    crack.inputs["From Min"].default_value = 0.0
+    crack.inputs["From Max"].default_value = 0.04
+    crack.inputs["To Min"].default_value = 0.35
+    L(plates.outputs["Distance"], crack.inputs["Value"])     # 0=ひびの底, 1=樹皮の面
+
+    # 大きな色ムラ（苔・湿り）
     blotch = nt.nodes.new("ShaderNodeTexNoise")
-    blotch.location = (-650, -100)
-    blotch.inputs["Scale"].default_value = 1.2
-    blotch.inputs["Detail"].default_value = 6.0
+    blotch.location = (-800, -500)
+    blotch.inputs["Scale"].default_value = 0.8
+    blotch.inputs["Detail"].default_value = 5.0
     L(tc.outputs["Object"], blotch.inputs["Vector"])
+    moss = nt.nodes.new("ShaderNodeMapRange")
+    moss.location = (-550, -500)
+    moss.inputs["From Min"].default_value = 0.55
+    moss.inputs["From Max"].default_value = 0.75
+    L(blotch.outputs["Fac"], moss.inputs["Value"])
 
-    dark = (bc[0] * 0.35, bc[1] * 0.35, bc[2] * 0.35, 1.0)
+    dark = (bc[0] * 0.3, bc[1] * 0.3, bc[2] * 0.3, 1.0)
     base = (bc[0], bc[1], bc[2], 1.0)
-    col = _mix(nt, "MIX", (-350, 200), fiber.outputs["Fac"], dark, base)
+    light = (bc[0] * 1.8, bc[1] * 1.8, bc[2] * 1.7, 1.0)
     tint = s.sheen_color
-    col = _mix(nt, "MIX", (-100, 100), blotch.outputs["Fac"], col,
-               (tint[0] * 0.5, tint[1] * 0.5, tint[2] * 0.5, 1.0))
-    col = _mix(nt, "MULTIPLY", (150, 100), 0.6, col, base)
+    col = _mix(nt, "MIX", (-300, 300), wrinkle.outputs["Fac"], base, light)
+    col = _mix(nt, "MIX", (-100, 200), moss.outputs["Result"], col, (tint[0], tint[1], tint[2], 1.0))
+    col = _mix(nt, "MIX", (150, 150), crack.outputs["Result"], dark, col)
     L(col, bsdf.inputs["Base Color"])
 
     rough = nt.nodes.new("ShaderNodeMapRange")
     rough.location = (150, -150)
-    rough.inputs["To Min"].default_value = 0.35
-    rough.inputs["To Max"].default_value = 0.75
-    L(fiber.outputs["Fac"], rough.inputs["Value"])
+    rough.inputs["To Min"].default_value = 0.9
+    rough.inputs["To Max"].default_value = 0.45     # 湿った部分はぬめる
+    L(moss.outputs["Result"], rough.inputs["Value"])
     L(rough.outputs["Result"], bsdf.inputs["Roughness"])
 
+    height = nt.nodes.new("ShaderNodeMath")
+    height.location = (400, -350)
+    height.operation = "MULTIPLY_ADD"
+    height.inputs[1].default_value = 0.8
+    L(wrinkle.outputs["Fac"], height.inputs[0])
+    L(crack.outputs["Result"], height.inputs[2])
+
     bump = nt.nodes.new("ShaderNodeBump")
-    bump.location = (500, -300)
+    bump.location = (650, -350)
     bump.inputs["Strength"].default_value = s.bump_strength
-    bump.inputs["Distance"].default_value = 0.02
-    L(fiber.outputs["Fac"], bump.inputs["Height"])
+    bump.inputs["Distance"].default_value = 0.03
+    L(height.outputs["Value"], bump.inputs["Height"])
     L(bump.outputs["Normal"], bsdf.inputs["Normal"])
     return mat
 
@@ -506,7 +554,7 @@ class AlienTreeSettings(bpy.types.PropertyGroup):
     twist: FloatProperty(name="ねじれ（回転数）", default=0.7, min=-6.0, max=6.0, update=_auto)
     lean: FloatProperty(name="傾き", default=0.12, min=0.0, max=1.5, update=_auto)
     wander: FloatProperty(name="うねり", default=0.6, min=0.0, max=3.0, update=_auto)
-    wander_scale: FloatProperty(name="うねりの大きさ", default=2.0, min=0.1, max=20.0,
+    wander_scale: FloatProperty(name="うねりの大きさ", default=3.5, min=0.1, max=20.0,
                                 unit="LENGTH", update=_auto)
 
     branch_length: FloatProperty(name="枝の長さ", default=6.0, min=0.2, unit="LENGTH", update=_auto)
@@ -516,6 +564,9 @@ class AlienTreeSettings(bpy.types.PropertyGroup):
                            description="正で上へ、負で垂れ下がる", update=_auto)
     branch_levels: IntProperty(name="分岐の深さ", default=2, min=0, max=4, update=_auto)
     children: IntProperty(name="子枝の数", default=3, min=0, max=8, update=_auto)
+    slenderness: FloatProperty(name="細枝の長さ上限", default=70.0, min=5.0, max=400.0,
+                               description="枝の長さ ≦ 根元半径 × この値。小さいと細い枝が短くなる",
+                               update=_auto)
     child_length: FloatProperty(name="子枝の長さ", default=1.0, min=0.1, max=3.0, update=_auto)
     side_branches: IntProperty(name="幹からの脇枝", default=2, min=0, max=12, update=_auto)
 
@@ -547,6 +598,12 @@ class AlienTreeSettings(bpy.types.PropertyGroup):
     bump_strength: FloatProperty(name="バンプ強度", default=0.4, min=0.0, max=1.0,
                                  subtype="FACTOR", update=_auto)
 
+    fuse: BoolProperty(name="筋を融合", default=True,
+                       description="幹の筋や枝の付け根をなめらかに一体化（メッシュで出力、やや重い）",
+                       update=_auto)
+    fuse_voxel: FloatProperty(name="融合の細かさ", default=0.025, min=0.004, max=0.5, unit="LENGTH",
+                              description="ボクセルサイズ。小さいほど精細・重い", update=_auto)
+    fuse_smooth: IntProperty(name="付け根の丸み", default=6, min=0, max=40, update=_auto)
     convert_mesh: BoolProperty(name="メッシュに変換", default=False,
                                description="カーブではなくメッシュとして出力（編集・スカルプト用）")
     replace_existing: BoolProperty(name="既存の木を置き換え", default=True)
@@ -563,18 +620,44 @@ class AlienTreeSettings(bpy.types.PropertyGroup):
 #  生成本体
 # ---------------------------------------------------------------------------
 
+def fuse_mesh(context, me, s):
+    """筋同士を一体化し、付け根になめらかな肉付きをつける（ボクセル化→平滑化）。"""
+    obj = bpy.data.objects.new("_alien_tree_fuse", me)
+    context.scene.collection.objects.link(obj)
+    rm = obj.modifiers.new("Remesh", "REMESH")
+    rm.mode = "VOXEL"
+    rm.voxel_size = s.fuse_voxel
+    rm.adaptivity = 0.0
+    rm.use_smooth_shade = True
+    if s.fuse_smooth > 0:
+        sm = obj.modifiers.new("Smooth", "SMOOTH")
+        sm.factor = 0.5
+        sm.iterations = s.fuse_smooth
+    out = to_mesh(obj)
+    bpy.data.objects.remove(obj)
+    bpy.data.meshes.remove(me)
+    return out
+
+
 def make_tree_data(context, s, seed, name):
     paths = build_tree_paths(s, seed)
+    if s.fuse:
+        # 細すぎる先端はボクセルで消えるので最小半径を保証
+        floor_r = s.fuse_voxel * 0.8
+        paths = [[(p, max(r, floor_r)) for p, r in pts] for pts in paths]
     cu = build_curve(paths, s, name)
     mat = build_material(s)
     cu.materials.append(mat)
-    if not s.convert_mesh:
+    if not (s.convert_mesh or s.fuse):
         return cu
     tmp = bpy.data.objects.new("_alien_tree_tmp", cu)
     context.scene.collection.objects.link(tmp)
     me = to_mesh(tmp)
     bpy.data.objects.remove(tmp)
     bpy.data.curves.remove(cu)
+    if s.fuse:
+        me = fuse_mesh(context, me, s)
+        me.name = name
     if len(me.materials) == 0:
         me.materials.append(mat)
     return me
@@ -721,7 +804,13 @@ class ALIENTREE_PT_panel(bpy.types.Panel):
         row.operator(ALIENTREE_OT_randomize.bl_idname, icon="FILE_REFRESH", text="")
         lay.prop(s, "auto_update")
         lay.prop(s, "replace_existing")
-        lay.prop(s, "convert_mesh")
+        lay.prop(s, "fuse")
+        if s.fuse:
+            col = lay.column(align=True)
+            col.prop(s, "fuse_voxel")
+            col.prop(s, "fuse_smooth")
+        else:
+            lay.prop(s, "convert_mesh")
 
         def box(title, icon, props):
             b = lay.box()
@@ -734,7 +823,7 @@ class ALIENTREE_PT_panel(bpy.types.Panel):
                                "lean", "wander", "wander_scale"))
         box("枝", "OUTLINER_OB_CURVES", ("branch_length", "crown_spread", "crown_splay",
                                         "gravity", "branch_levels", "children",
-                                        "child_length", "side_branches"))
+                                        "child_length", "slenderness", "side_branches"))
         box("触手の巻き", "FORCE_VORTEX", ("curl", "curl_chance", "curl_region", "tip_tighten"))
         box("根", "CURVE_NCURVE", ("roots", "root_length", "root_flare"))
         box("形状・品質", "MESH_DATA", ("taper_power", "tip_radius", "step_length",
