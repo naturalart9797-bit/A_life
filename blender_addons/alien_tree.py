@@ -63,65 +63,89 @@ def _rand_offset(rng):
     return Vector((rng.uniform(-500, 500), rng.uniform(-500, 500), rng.uniform(-500, 500)))
 
 
+def _sign(rng):
+    return 1.0 if rng.random() < 0.5 else -1.0
+
+
+def _vary(rng, irr, lo, hi):
+    """不規則さ irr に応じて 1 の周りで揺らした係数。"""
+    return 1.0 + rng.uniform(-lo, hi) * irr
+
+
 def grow(start, direction, length, r0, r1, s, rng, *, gravity=0.0, spread_dir=None,
-         spread=0.0, curl=None, floor_z=None, wander=None):
+         spread=0.0, curl=None, floor_z=None, allow_curl=True):
     """
     うねりながら伸びる 1 本の筋を作り [(位置, 半径), ...] を返す。
-    先端に近づくほど一定軸まわりに回転して、触手のように巻き込む。
+    巻くかどうか・巻きの強さ・範囲・ねじれ方は枝ごとにばらばらに決める。
     """
+    irr = s.irregularity
     step = s.step_length
     n = max(6, int(length / step))
     seg = length / n
-    curl = s.curl if curl is None else curl
-    wander = s.wander if wander is None else wander
-    curl_region = max(s.curl_region, 0.05)
-    n_tip = max(1, int(n * curl_region))
+
+    wander = s.wander * _vary(rng, irr, 0.5, 0.7)
+    base_curl = s.curl if curl is None else curl
+    if allow_curl and rng.random() < s.curl_chance:
+        curl = base_curl * _vary(rng, irr, 0.75, 0.6) * _sign(rng)
+    else:
+        curl = base_curl * rng.uniform(0.0, 0.25) * _sign(rng)      # 軽く曲がる程度
+    region = min(max(s.curl_region * _vary(rng, irr, 0.6, 0.6), 0.05), 0.95)
+    n_tip = max(1, int(n * region))
+    tighten = min(s.tip_tighten * _vary(rng, irr, 0.7, 0.5), 0.85)
+    curl_pow = 1.0 + rng.uniform(-0.4, 1.2) * irr                  # 巻き始めの急さ
+    axis_drift = rng.uniform(-2.5, 2.5) * irr                       # 巻きが平面にならない
+    kink_rate = 0.45 * irr                                          # 1m あたりの急な折れ
+    freq = _vary(rng, irr, 0.4, 0.6) / max(s.wander_scale, 0.05)
     off = _rand_offset(rng)
-    freq = 1.0 / max(s.wander_scale, 0.05)
+    off2 = _rand_offset(rng)
+    off_r = _rand_offset(rng)
+    knot = s.knots * irr
 
     d = direction.normalized()
     axis = _perp(d, rng)
     p = start.copy()
     pts = []
+    norm = sum(((j + 1) / n_tip) ** curl_pow for j in range(n_tip))
     for i in range(n + 1):
         t = i / n
         r = r1 + (r0 - r1) * (1.0 - t) ** s.taper_power
+        if knot > 0.0:                                              # こぶ・くびれ
+            r *= max(1.0 + knot * noise.noise(p * 1.7 + off_r), 0.45)
         pts.append((p.copy(), r))
         if i == n:
             break
 
-        # うねり（ノイズで方向を揺らす）
-        nv = noise.noise_vector(p * freq + off)
+        # 大きなうねり＋細かな揺れ
+        nv = noise.noise_vector(p * freq + off) + noise.noise_vector(p * freq * 3.1 + off2) * (0.45 * irr)
         d = d + nv * (wander * seg * 1.3)
-        # 外側へ開く力（序盤だけ）
         if spread_dir is not None and spread > 0.0:
             d = d + spread_dir * (spread * seg * (1.0 - _smoothstep(0.0, 0.5, t)))
-        # 重力/向日性
         d = d + UP * (gravity * seg * 0.3)
         d.normalize()
 
-        # 先端の巻き込み（角速度を先端ほど大きく）
-        k = (i - (n - n_tip)) / n_tip
-        if k > 0.0 and curl != 0.0:
-            axis = (axis - d * axis.dot(d))
-            if axis.length < 1e-6:
-                axis = _perp(d, rng)
-            axis.normalize()
-            ang = curl * 2.0 * k / n_tip
+        # ときどき急に折れ曲がる
+        if rng.random() < kink_rate * seg:
+            d = Quaternion(_perp(d, rng), math.radians(rng.uniform(12.0, 40.0)) * irr) @ d
+
+        # 巻き軸はゆっくりねじれる（螺旋・S 字・フック状などに変化）
+        axis = Quaternion(d, axis_drift * seg) @ axis
+        axis = axis - d * axis.dot(d)
+        if axis.length < 1e-6:
+            axis = _perp(d, rng)
+        axis.normalize()
+
+        j = i - (n - n_tip)
+        if j >= 0 and curl != 0.0:
+            ang = curl * ((j + 1) / n_tip) ** curl_pow / norm
             d = Quaternion(axis, ang) @ d
 
-        # 根などは地面より下に潜りすぎない
         if floor_z is not None and p.z < floor_z and d.z < 0.0:
             d.z *= 0.2
             d.normalize()
 
-        shrink = 1.0 - s.tip_tighten * _smoothstep(1.0 - curl_region, 1.0, t)
+        shrink = 1.0 - tighten * _smoothstep(1.0 - region, 1.0, t)
         p = p + d * seg * max(shrink, 0.15)
     return pts
-
-
-def _radius_at(pts, i):
-    return pts[i][1]
 
 
 def _tangent(pts, i):
@@ -131,36 +155,39 @@ def _tangent(pts, i):
     return v.normalized() if v.length > 1e-9 else UP.copy()
 
 
-def grow_children(parent, level, s, rng, out, parent_len):
-    """親の筋から子枝を再帰的に生やす。"""
+def grow_children(parent, level, s, rng, out, parent_len, gravity=None):
+    """親の筋から子枝を再帰的に生やす（数・位置・角度・長さは不揃い）。"""
     if level > s.branch_levels:
         return
-    count = s.children if level == 1 else max(1, s.children - level + 1)
+    irr = s.irregularity
+    g0 = s.gravity if gravity is None else gravity
+    mean = s.children / (1.0 + 0.35 * (level - 1))
+    count = max(0, int(round(mean * _vary(rng, irr, 0.8, 0.8))))
     n = len(parent)
     for _ in range(count):
-        t = rng.uniform(0.25, 0.8)
+        t = rng.uniform(0.12, 0.9)
         i = int(t * (n - 1))
         pos, pr = parent[i]
         if pr < s.tip_radius * 3.0:
             continue
         tan = _tangent(parent, i)
         side = _perp(tan, rng)
-        ang = math.radians(rng.uniform(30.0, 70.0))
+        ang = math.radians(rng.uniform(20.0, 50.0 + 40.0 * irr))
         d = (tan * math.cos(ang) + side * math.sin(ang)).normalized()
-        length = parent_len * (1.0 - t) * rng.uniform(0.55, 0.9) * s.child_length
+        length = parent_len * (1.0 - 0.6 * t) * rng.uniform(0.25, 0.85) * s.child_length
         if length < s.step_length * 6:
             continue
-        r0 = pr * rng.uniform(0.5, 0.7)
-        curl = s.curl * rng.uniform(0.7, 1.3) * (1 if rng.random() < 0.5 else -1)
-        pts = grow(pos - tan * pr * 0.3, d, length, r0, s.tip_radius, s, rng,
-                   gravity=s.gravity - 0.25 * level, curl=curl)
+        r0 = pr * rng.uniform(0.35, 0.75)
+        g = g0 - 0.2 * level + rng.uniform(-0.6, 0.4) * irr
+        pts = grow(pos - tan * pr * 0.3, d, length, r0, s.tip_radius, s, rng, gravity=g)
         out.append(pts)
-        grow_children(pts, level + 1, s, rng, out, length)
+        grow_children(pts, level + 1, s, rng, out, length, g)
 
 
 def build_tree_paths(s, seed):
     """木全体の筋（スプライン）のリストを作る。"""
     rng = random.Random(seed)
+    irr = s.irregularity
     paths = []
     H = s.height
     R = s.trunk_radius
@@ -168,77 +195,102 @@ def build_tree_paths(s, seed):
     rs = min(R * 0.75, R * math.sin(math.pi / K) * 1.25) if K > 1 else R
     ring = R - rs * 0.55 if K > 1 else 0.0
 
-    # 幹の中心線：傾き＋ゆるい揺れ
+    # 幹の中心線：傾き＋2 段階の揺れ
     lean_dir = Vector((rng.uniform(-1, 1), rng.uniform(-1, 1), 0.0))
     if lean_dir.length < 1e-6:
         lean_dir = Vector((1.0, 0.0, 0.0))
     lean_dir.normalize()
     c_off = _rand_offset(rng)
-    n_trunk = max(8, int(H / s.step_length))
+    c_off2 = _rand_offset(rng)
+    n_full = max(8, int(H / s.step_length))
 
     def center(t):
-        sway = noise.noise_vector(c_off + Vector((t * 1.7, 0.0, 0.0)))
+        sway = noise.noise_vector(c_off + Vector((t * 1.4, 0.0, 0.0)))
+        sway += noise.noise_vector(c_off2 + Vector((t * 4.5, 0.0, 0.0))) * (0.35 * irr)
         sway.z = 0.0
         return (UP * (H * t)
                 + lean_dir * (s.lean * H * t ** 1.5)
-                + sway * (s.wander * R * 1.5 * t))
+                + sway * (s.wander * R * (1.5 + 2.0 * irr) * t))
 
     twist = s.twist * 2.0 * math.pi
     base_angle = rng.uniform(0.0, 2.0 * math.pi)
 
+    # 筋ごとの太さはばらばら。いちばん太い筋は必ず頂上まで行く
+    weights = [_vary(rng, irr, 0.6, 0.5) for _ in range(K)]
+    main = max(range(K), key=lambda k: weights[k])
+
     for k in range(K):
-        a0 = base_angle + 2.0 * math.pi * k / K + rng.uniform(-0.2, 0.2)
-        strand_r = rs * rng.uniform(0.8, 1.15)
+        a0 = base_angle + 2.0 * math.pi * k / K + rng.uniform(-1.0, 1.0) * (math.pi / K) * 1.3 * irr
+        strand_r = rs * weights[k]
+        twist_k = twist * _vary(rng, irr, 0.7, 0.7)
+        ring_k = ring * _vary(rng, irr, 0.55, 0.3)
+        splay_k = s.crown_splay * _vary(rng, irr, 0.7, 0.8)
+        n_off = _rand_offset(rng)
+        if k == main or rng.random() < 1.0 - 0.6 * irr:
+            t_exit = 1.0
+        else:
+            t_exit = rng.uniform(0.4, 0.95)       # 途中で幹から剥がれて枝になる
+        n_trunk = max(4, int(n_full * t_exit))
 
         # --- 幹部分 ---
         trunk = []
         for i in range(n_trunk + 1):
-            t = i / n_trunk
-            a = a0 + twist * t
-            splay = 1.0 + s.crown_splay * _smoothstep(0.7, 1.0, t)
+            t = t_exit * i / n_trunk
+            nz = noise.noise(n_off + Vector((t * 3.0, 0.0, 0.0)))
+            nz2 = noise.noise(n_off + Vector((0.0, t * 2.2, 0.0)))
+            # ねじれの速さは高さで変わる（一定の螺旋にしない）
+            tw = t + 0.35 * irr * noise.noise(n_off + Vector((0.0, 0.0, t * 1.6)))
+            a = a0 + twist_k * tw + 1.2 * irr * nz2
+            splay = 1.0 + splay_k * _smoothstep(0.7, 1.0, t) \
+                + 0.6 * irr * _smoothstep(t_exit - 0.15, t_exit, t) * (t_exit < 1.0)
             flare = 1.0 + s.root_flare * (1.0 - _smoothstep(0.0, 0.15, t))
-            off = Vector((math.cos(a), math.sin(a), 0.0)) * (ring * splay * flare)
+            dist = ring_k * splay * flare * (1.0 + 0.45 * irr * nz)
+            off = Vector((math.cos(a), math.sin(a), 0.0)) * dist
             r = strand_r * (1.0 - 0.3 * t) * (1.0 + 0.4 * (flare - 1.0))
+            r *= max(1.0 + s.knots * irr * nz2, 0.5)
             trunk.append((center(t) + off, r))
 
-        # --- 根（幹の付け根から地面を這う） ---
+        # --- 根（長さ・向き・数は不揃い、ときどき枝分かれ） ---
         root = []
-        if s.roots:
-            a = a0
-            out_dir = Vector((math.cos(a), math.sin(a), 0.0))
-            d = (out_dir * 0.75 + Vector((0.0, 0.0, -0.65))).normalized()
-            root = grow(trunk[0][0], d, s.root_length * rng.uniform(0.7, 1.3),
-                        trunk[0][1], s.tip_radius, s, rng,
-                        gravity=-0.2, floor_z=-trunk[0][1] * 0.6,
-                        curl=s.curl * 0.8 * (1 if rng.random() < 0.5 else -1))
+        if s.roots and rng.random() < 1.0 - 0.25 * irr or k == main:
+            ra = a0 + rng.uniform(-0.7, 0.7) * irr
+            out_dir = Vector((math.cos(ra), math.sin(ra), 0.0))
+            d = (out_dir * 0.75 + Vector((0.0, 0.0, -rng.uniform(0.35, 0.9)))).normalized()
+            rlen = s.root_length * _vary(rng, irr, 0.65, 0.7)
+            root = grow(trunk[0][0], d, rlen, trunk[0][1], s.tip_radius, s, rng,
+                        gravity=-0.2, floor_z=-trunk[0][1] * 0.6, curl=s.curl * 0.8)
+            if rng.random() < 0.5 * irr and s.roots:
+                fork = []
+                grow_children(root, max(s.branch_levels, 1), s, rng, fork, rlen, -0.4)
+                for f in fork:
+                    paths.append(f)
 
         # --- 主枝（幹の筋がそのまま伸びて開く） ---
         top_pos, top_r = trunk[-1]
         tan = _tangent(trunk, len(trunk) - 1)
-        out_dir = (top_pos - center(1.0))
+        out_dir = (top_pos - center(t_exit))
         out_dir.z = 0.0
         out_dir = out_dir.normalized() if out_dir.length > 1e-6 else _perp(UP, rng)
-        blen = s.branch_length * rng.uniform(0.75, 1.25)
-        curl = s.curl * rng.uniform(0.8, 1.25) * (1 if rng.random() < 0.5 else -1)
+        blen = s.branch_length * _vary(rng, irr, 0.55, 0.6) * (0.6 + 0.4 * t_exit)
         branch = grow(top_pos, tan, blen, top_r, s.tip_radius, s, rng,
-                      gravity=s.gravity, spread_dir=out_dir, spread=s.crown_spread,
-                      curl=curl)
+                      gravity=s.gravity + rng.uniform(-0.5, 0.5) * irr,
+                      spread_dir=out_dir, spread=s.crown_spread * _vary(rng, irr, 0.6, 0.6))
 
-        # 根 → 幹 → 主枝を 1 本の連続した筋にする
         path = list(reversed(root[1:])) + trunk + branch[1:]
         paths.append(path)
         grow_children(branch, 1, s, rng, paths, blen)
 
     # 幹の途中から出る脇枝
-    for _ in range(s.side_branches):
-        t = rng.uniform(0.35, 0.85)
+    n_side = int(round(s.side_branches * _vary(rng, irr, 0.7, 0.7)))
+    for _ in range(max(n_side, 0)):
+        t = rng.uniform(0.25, 0.9)
         c = center(t)
         side = _perp(UP, rng)
-        d = (side + UP * rng.uniform(0.1, 0.6)).normalized()
-        length = s.branch_length * rng.uniform(0.4, 0.8)
-        r0 = rs * rng.uniform(0.4, 0.6)
+        d = (side + UP * rng.uniform(-0.2, 0.8)).normalized()
+        length = s.branch_length * rng.uniform(0.25, 0.9)
+        r0 = rs * rng.uniform(0.25, 0.65)
         pts = grow(c + side * ring * 0.5, d, length, r0, s.tip_radius, s, rng,
-                   gravity=s.gravity * 0.5)
+                   gravity=s.gravity * 0.5 + rng.uniform(-0.5, 0.3) * irr)
         paths.append(pts)
         grow_children(pts, 2, s, rng, paths, length)
 
@@ -385,25 +437,25 @@ def build_material(s):
 
 PRESETS = {
     "TWISTED": dict(
-        height=7.0, trunk_radius=0.55, strands=5, twist=1.2, lean=0.12, wander=0.6,
+        height=7.0, trunk_radius=0.6, strands=7, curl_chance=0.55, twist=0.7, lean=0.12, wander=0.6,
         branch_length=6.0, branch_levels=2, children=3, side_branches=2,
         curl=7.0, curl_region=0.5, gravity=0.1, crown_spread=1.2, crown_splay=0.8,
         roots=True, root_length=3.5, child_length=1.0,
     ),
     "TENTACLE": dict(
-        height=3.0, trunk_radius=0.6, strands=7, twist=0.6, lean=0.05, wander=0.8,
+        height=3.0, trunk_radius=0.6, strands=8, curl_chance=0.85, twist=0.6, lean=0.05, wander=0.8,
         branch_length=8.0, branch_levels=1, children=2, side_branches=0,
         curl=10.0, curl_region=0.6, gravity=0.6, crown_spread=1.8, crown_splay=1.2,
         roots=True, root_length=4.5, child_length=0.8,
     ),
     "SPIRE": dict(
-        height=14.0, trunk_radius=0.7, strands=6, twist=2.0, lean=0.05, wander=0.35,
+        height=14.0, trunk_radius=0.7, strands=8, curl_chance=0.4, twist=1.4, lean=0.05, wander=0.35,
         branch_length=4.0, branch_levels=2, children=2, side_branches=4,
         curl=5.0, curl_region=0.4, gravity=0.8, crown_spread=0.5, crown_splay=0.4,
         roots=True, root_length=3.0, child_length=0.9,
     ),
     "DEAD": dict(
-        height=6.0, trunk_radius=0.45, strands=3, twist=0.8, lean=0.3, wander=0.9,
+        height=6.0, trunk_radius=0.45, strands=4, curl_chance=0.25, twist=0.8, lean=0.3, wander=0.9,
         branch_length=5.0, branch_levels=3, children=3, side_branches=1,
         curl=3.0, curl_region=0.35, gravity=-0.2, crown_spread=1.5, crown_splay=0.6,
         roots=True, root_length=2.5, child_length=1.1,
@@ -442,11 +494,16 @@ class AlienTreeSettings(bpy.types.PropertyGroup):
         update=_apply_preset,
     )
     seed: IntProperty(name="シード", default=11, min=0, update=_auto)
+    irregularity: FloatProperty(name="不規則さ", default=0.85, min=0.0, max=1.0, subtype="FACTOR",
+                                description="0 で整った形、1 で筋・枝・巻きがばらばらの有機的な形",
+                                update=_auto)
+    knots: FloatProperty(name="こぶ・くびれ", default=0.35, min=0.0, max=1.0, subtype="FACTOR",
+                         update=_auto)
 
     height: FloatProperty(name="幹の高さ", default=7.0, min=0.2, unit="LENGTH", update=_auto)
-    trunk_radius: FloatProperty(name="幹の太さ", default=0.55, min=0.02, unit="LENGTH", update=_auto)
-    strands: IntProperty(name="幹の筋の数", default=5, min=1, max=16, update=_auto)
-    twist: FloatProperty(name="ねじれ（回転数）", default=1.2, min=-6.0, max=6.0, update=_auto)
+    trunk_radius: FloatProperty(name="幹の太さ", default=0.6, min=0.02, unit="LENGTH", update=_auto)
+    strands: IntProperty(name="幹の筋の数", default=7, min=1, max=16, update=_auto)
+    twist: FloatProperty(name="ねじれ（回転数）", default=0.7, min=-6.0, max=6.0, update=_auto)
     lean: FloatProperty(name="傾き", default=0.12, min=0.0, max=1.5, update=_auto)
     wander: FloatProperty(name="うねり", default=0.6, min=0.0, max=3.0, update=_auto)
     wander_scale: FloatProperty(name="うねりの大きさ", default=2.0, min=0.1, max=20.0,
@@ -464,6 +521,8 @@ class AlienTreeSettings(bpy.types.PropertyGroup):
 
     curl: FloatProperty(name="先端の巻き", default=7.0, min=0.0, max=15.0, subtype="ANGLE",
                         description="枝先が巻き込む角度の合計", update=_auto)
+    curl_chance: FloatProperty(name="巻く枝の割合", default=0.55, min=0.0, max=1.0,
+                               subtype="FACTOR", update=_auto)
     curl_region: FloatProperty(name="巻く範囲", default=0.5, min=0.05, max=1.0,
                                subtype="FACTOR", update=_auto)
     tip_tighten: FloatProperty(name="渦の締まり", default=0.35, min=0.0, max=0.85,
@@ -671,12 +730,12 @@ class ALIENTREE_PT_panel(bpy.types.Panel):
             for p in props:
                 col.prop(s, p)
 
-        box("幹", "MOD_SCREW", ("seed", "height", "trunk_radius", "strands", "twist",
+        box("幹", "MOD_SCREW", ("seed", "irregularity", "knots", "height", "trunk_radius", "strands", "twist",
                                "lean", "wander", "wander_scale"))
         box("枝", "OUTLINER_OB_CURVES", ("branch_length", "crown_spread", "crown_splay",
                                         "gravity", "branch_levels", "children",
                                         "child_length", "side_branches"))
-        box("触手の巻き", "FORCE_VORTEX", ("curl", "curl_region", "tip_tighten"))
+        box("触手の巻き", "FORCE_VORTEX", ("curl", "curl_chance", "curl_region", "tip_tighten"))
         box("根", "CURVE_NCURVE", ("roots", "root_length", "root_flare"))
         box("形状・品質", "MESH_DATA", ("taper_power", "tip_radius", "step_length",
                                      "bevel_resolution"))

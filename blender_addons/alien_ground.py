@@ -480,8 +480,8 @@ def setup_atmosphere(context, size):
     fog.data.materials.append(fog_mat)
     fog.display_type = "WIRE"
     fog.hide_select = True
-    fog.location = (0.0, 0.0, size * 0.06)
-    fog.scale = (size * 1.2, size * 1.2, size * 0.18)
+    fog.location = (0.0, 0.0, size * 0.12)
+    fog.scale = (size * 1.2, size * 1.2, size * 0.36)
 
     # 逆光気味の鈍い緑がかった太陽
     sun_data = bpy.data.lights.get("AlienSun") or bpy.data.lights.new("AlienSun", "SUN")
