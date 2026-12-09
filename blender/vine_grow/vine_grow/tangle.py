@@ -287,7 +287,8 @@ class Grower:
                 need = max(need, item[1] + item[2] + r * 1.1 - base)  # climb over that stem
             over = max(need, over * 0.8)
             height = base + over
-            q, nn = self.push(ps + n * height)
+            # a stem lifted off the body sags under gravity (strongest where it is lifted most)
+            q, nn = self.push(ps + n * height - UP * (P.gravity * 0.5 * (lift + over)))
             # internodes: slight swelling, side branches and tendrils come out here
             at_node = s >= next_node
             if at_node:
@@ -351,25 +352,28 @@ class Grower:
         return self.rng.choice(back)
 
     def aerial(self, cur, vid, r_end):
-        """The tip leaves the body and reaches out into the air."""
+        """The tip leaves the body, reaches out a little and then hangs down under its own weight."""
         P, rng, tree = self.P, self.rng, self.tree
         step = self.step * 1.3
         n = tree.normal[cur]
-        d = (tree.dir[cur] + n * rng.uniform(0.6, 1.6) + UP * P.aerial_lift * 0.4).normalized()
-        length = self.mean_len * rng.uniform(0.05, 0.15)
+        d = (tree.dir[cur] * 0.6 + n * rng.uniform(0.8, 1.5)).normalized()
+        length = self.mean_len * rng.uniform(0.15, 0.5)
         steps = max(3, int(length / step))
         seed = Vector((rng.uniform(0, 500), rng.uniform(0, 500), rng.uniform(0, 500)))
         r0 = self.radii[cur]
         pos = tree.pos[cur]
+        stiff = rng.uniform(0.6, 1.4)  # some shoots are stiffer than others
         for j in range(steps):
-            w = noise.noise_vector(seed + Vector((j * step / self.curl_len * 0.5, 0.0, 0.0)))
-            d = (d + w * (0.15 + P.curl * 0.2) + UP * (P.aerial_lift * 0.03)).normalized()
-            pos, nn = self.push(pos + d * step)
             u = (j + 1) / steps
+            w = noise.noise_vector(seed + Vector((j * step / self.curl_len * 0.5, 0.0, 0.0)))
+            # gravity bends it more the further it gets from the body (the thin end is weaker)
+            sag = P.gravity * 0.18 * (0.3 + u) / stiff
+            d = (d + w * (0.1 + P.curl * 0.12) - UP * sag).normalized()
+            pos, nn = self.push(pos + d * step)
             cur = self.add(pos, cur, d.copy(), nn, 1, vid, max(r_end, r0 * (1.0 - u) + r_end * u))
-        # an aerial tip always ends in a curl
+        # the hanging tip ends in a small curl
         before = len(tree.pos)
-        colonize._curl(tree, cur, d, tree.normal[cur], self.curl_len * rng.uniform(0.4, 0.8), self.step * 0.5,
+        colonize._curl(tree, cur, d, tree.normal[cur], self.curl_len * rng.uniform(0.3, 0.6), self.step * 0.5,
                        rng.uniform(1.5, 3.0), self.push, rng, 2)
         self.radii.extend([max(self.r_lo * 0.45, r_end * 0.8)] * (len(tree.pos) - before))
         return -1

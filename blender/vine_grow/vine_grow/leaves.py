@@ -144,12 +144,12 @@ def build(b, tree, radii, owner, params, scale, push, rng, node_weights, node_di
     r_ref[k]: stem radius of point k at which leaves reach full size. Returns the number of leaves."""
     count = 0
     for seq in colonize.chains(tree):
-        if tree.kind[seq[-1]] == 2:
-            continue  # no leaves on tendrils
         acc = 0.0
         side = 1.0 if rng.random() < 0.5 else -1.0
         nxt = None
         for a, i in zip(seq[:-1], seq[1:]):
+            if tree.kind[i] == 2:
+                break  # no leaves on the tendril a shoot ends in
             P = params[owner[i]]
             if P.leaf_density <= 0.0:
                 continue
