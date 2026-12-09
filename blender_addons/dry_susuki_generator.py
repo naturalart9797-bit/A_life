@@ -15,7 +15,7 @@
 bl_info = {
     "name": "枯れススキ生成 (Dry Susuki Generator)",
     "author": "A_life",
-    "version": (2, 0, 0),
+    "version": (2, 0, 1),
     "blender": (3, 6, 0),
     "location": "3Dビュー > サイドバー(N) > ススキ",
     "description": "枯れたススキの株(茎・葉・綿毛の穂)を手続き生成",
@@ -1079,6 +1079,21 @@ class SUSUKI_OT_load_settings(bpy.types.Operator):
 # UI
 # ---------------------------------------------------------------------------
 
+def _icon(*names):
+    """Blenderのバージョンによって存在しないアイコンがあるので、使える物を選ぶ"""
+    try:
+        items = bpy.types.UILayout.bl_rna.functions["prop"].parameters["icon"].enum_items.keys()
+    except Exception:
+        return 'NONE'
+    for n in names:
+        if n in items:
+            return n
+    return 'NONE'
+
+
+GEN_ICON_CANDIDATES = ("OUTLINER_OB_CURVES", "OUTLINER_OB_HAIR", "OUTLINER_OB_FORCE_FIELD", "ADD")
+
+
 class _PanelBase:
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
@@ -1094,7 +1109,7 @@ class SUSUKI_PT_main(_PanelBase, bpy.types.Panel):
         L.prop(s, "preset")
         col = L.column(align=True)
         col.scale_y = 1.4
-        col.operator("mesh.susuki_generate", icon='OUTLINER_OB_HAIR')
+        col.operator("mesh.susuki_generate", icon=_icon(*GEN_ICON_CANDIDATES))
         row = L.row(align=True)
         row.operator("mesh.susuki_regenerate", icon='FILE_REFRESH')
         row.operator("mesh.susuki_new_seed", icon='MOD_NOISE')
@@ -1146,7 +1161,7 @@ SUB_PANELS = [
 
 
 def menu_func(self, context):
-    self.layout.operator(SUSUKI_OT_generate.bl_idname, icon='OUTLINER_OB_HAIR')
+    self.layout.operator(SUSUKI_OT_generate.bl_idname, icon=_icon(*GEN_ICON_CANDIDATES))
 
 
 CLASSES = [SusukiSettings, SUSUKI_OT_generate, SUSUKI_OT_regenerate,
