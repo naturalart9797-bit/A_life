@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "dry_grass"
-version = "2.1.0"
+version = "2.2.0"
 name = "Dry Grass Generator"
 tagline = "Generate simple arid-land grass clumps with drooping blades"
 maintainer = "A_life"

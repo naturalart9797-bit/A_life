@@ -18,7 +18,7 @@
 bl_info = {
     "name": "Dry Grass Generator (乾燥地の草)",
     "author": "A_life",
-    "version": (2, 1, 0),
+    "version": (2, 2, 0),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > 乾燥草",
     "description": "自重でしなる葉をもつ、乾燥地の草を 1 株ずつ軽いメッシュで生成する",
@@ -247,12 +247,13 @@ def build_mesh(s):
 # ---------------------------------------------------------------------------
 
 COLOR_ATTR = "GrassColor"
-MATERIAL_NAME = "DryGrass_Blade"
+MATERIAL_NAME = "DryGrass"
 
 
 def get_material():
-    """頂点カラー GrassColor を色に使い、葉脈方向の筋と透過を加えたマテリアル。
-    同名のマテリアルがあればそれを使うので、生成後に自由に編集してよい。"""
+    """シンプルなマテリアル: 頂点カラー → 色相/彩度/明度 → プリンシプル BSDF。
+    全株で共有するので、色相・彩度・明るさ・粗さを変えるとすべての株に反映される。
+    同名のマテリアルがあればそれを使う。"""
     mat = bpy.data.materials.get(MATERIAL_NAME)
     if mat is not None:
         return mat
@@ -262,50 +263,40 @@ def get_material():
         mat.use_nodes = True
     nt = mat.node_tree
     nt.nodes.clear()
-    out = nt.nodes.new("ShaderNodeOutputMaterial")
-    out.location = (700, 0)
     attr = nt.nodes.new("ShaderNodeAttribute")
     attr.attribute_name = COLOR_ATTR
-    attr.attribute_type = "GEOMETRY"
-    attr.location = (-700, 100)
-    tc = nt.nodes.new("ShaderNodeTexCoord")
-    tc.location = (-1100, -200)
-    mapping = nt.nodes.new("ShaderNodeMapping")
-    mapping.inputs["Scale"].default_value = (300.0, 300.0, 24.0)  # 縦に引き伸ばした筋
-    mapping.location = (-900, -200)
-    nt.links.new(tc.outputs["Object"], mapping.inputs["Vector"])
-    tex = nt.nodes.new("ShaderNodeTexNoise")
-    tex.inputs["Detail"].default_value = 4.0
-    tex.location = (-700, -200)
-    nt.links.new(mapping.outputs["Vector"], tex.inputs["Vector"])
-    ramp = nt.nodes.new("ShaderNodeValToRGB")
-    ramp.color_ramp.elements[0].position = 0.35
-    ramp.color_ramp.elements[0].color = (0.78, 0.78, 0.78, 1.0)
-    ramp.color_ramp.elements[1].position = 0.65
-    ramp.location = (-500, -200)
-    nt.links.new(tex.outputs["Fac"], ramp.inputs["Fac"])
-    mul = nt.nodes.new("ShaderNodeMix")
-    mul.data_type = "RGBA"
-    mul.blend_type = "MULTIPLY"
-    mul.inputs["Factor"].default_value = 1.0
-    mul.location = (-200, 0)
-    nt.links.new(attr.outputs["Color"], mul.inputs["A"])
-    nt.links.new(ramp.outputs["Color"], mul.inputs["B"])
-    color = mul.outputs["Result"]
+    attr.location = (-500, 0)
+    hsv = nt.nodes.new("ShaderNodeHueSaturation")
+    hsv.name = hsv.label = "GrassHSV"
+    hsv.location = (-250, 0)
     bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
-    bsdf.location = (100, 150)
-    bsdf.inputs["Roughness"].default_value = 0.55
-    nt.links.new(color, bsdf.inputs["Base Color"])
-    trans = nt.nodes.new("ShaderNodeBsdfTranslucent")
-    trans.location = (100, -250)
-    nt.links.new(color, trans.inputs["Color"])
-    mix = nt.nodes.new("ShaderNodeMixShader")
-    mix.location = (450, 0)
-    mix.inputs["Fac"].default_value = 0.25
-    nt.links.new(bsdf.outputs["BSDF"], mix.inputs[1])
-    nt.links.new(trans.outputs["BSDF"], mix.inputs[2])
-    nt.links.new(mix.outputs["Shader"], out.inputs["Surface"])
+    bsdf.name = "GrassBSDF"
+    bsdf.location = (0, 0)
+    bsdf.inputs["Roughness"].default_value = 0.6
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    out.location = (300, 0)
+    nt.links.new(attr.outputs["Color"], hsv.inputs["Color"])
+    nt.links.new(hsv.outputs["Color"], bsdf.inputs["Base Color"])
+    nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
     return mat
+
+
+def draw_material_controls(layout):
+    """サイドバーにマテリアルの調整項目を出す (まだ生成していなければ何も出さない)。"""
+    mat = bpy.data.materials.get(MATERIAL_NAME)
+    nt = mat.node_tree if mat else None
+    hsv = nt.nodes.get("GrassHSV") if nt else None
+    bsdf = nt.nodes.get("GrassBSDF") if nt else None
+    box = layout.box()
+    box.label(text=f"マテリアル ({MATERIAL_NAME}、全株共通)")
+    if hsv is None or bsdf is None:
+        box.label(text="草を生成すると表示されます", icon="INFO")
+        return
+    col = box.column(align=True)
+    col.prop(hsv.inputs["Hue"], "default_value", text="色相")
+    col.prop(hsv.inputs["Saturation"], "default_value", text="彩度")
+    col.prop(hsv.inputs["Value"], "default_value", text="明るさ")
+    col.prop(bsdf.inputs["Roughness"], "default_value", text="粗さ")
 
 
 def create_grass(context, s):
@@ -403,6 +394,7 @@ class DRYGRASS_PT_panel(bpy.types.Panel):
             colm = box.column(align=True)
             for name in names:
                 colm.prop(s, name)
+        draw_material_controls(layout)
 
 
 def menu_func(self, context):
