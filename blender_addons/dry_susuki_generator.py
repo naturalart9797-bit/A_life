@@ -15,7 +15,7 @@
 bl_info = {
     "name": "枯れススキ生成 (Dry Susuki Generator)",
     "author": "A_life",
-    "version": (2, 0, 1),
+    "version": (2, 1, 0),
     "blender": (3, 6, 0),
     "location": "3Dビュー > サイドバー(N) > ススキ",
     "description": "枯れたススキの株(茎・葉・綿毛の穂)を手続き生成",
@@ -163,13 +163,15 @@ class Builder:
         self.f = []    # 面 (頂点インデックスのタプル)
         self.uv = []   # 頂点ごとのUV
         self.c = []    # 頂点カラー (sRGB 0-1)
+        self.a = []    # 頂点アルファ (綿毛の先端を透かす用)
         self.mi = []   # 面ごとのマテリアル番号
         self.mat_index = mat_index
 
-    def _vert(self, co, uv, col):
+    def _vert(self, co, uv, col, a=1.0):
         self.v.append(co)
         self.uv.append(uv)
         self.c.append(col)
+        self.a.append(a)
         return len(self.v) - 1
 
     def tube(self, pts, radii, sides, cols, cap=True):
@@ -227,7 +229,7 @@ class Builder:
                 self.f.append((a, a + 1, a + 1 + across, a + across))
                 self.mi.append(mi)
 
-    def strand(self, pts, side, width, col_a, col_b):
+    def strand(self, pts, side, width, col_a, col_b, fade=0.0):
         """細い先細りの帯(綿毛の毛・小穂)。最後は三角形で尖らせる。"""
         n = len(pts)
         base = len(self.v)
@@ -236,9 +238,10 @@ class Builder:
             t = i / (n - 1)
             w = width * (1.0 - t)
             col = lerp3(col_a, col_b, t)
-            self._vert(pts[i] - side * w, (0.0, t), col)
-            self._vert(pts[i] + side * w, (1.0, t), col)
-        tip = self._vert(pts[-1], (0.5, 1.0), col_b)
+            a = 1.0 - fade * t
+            self._vert(pts[i] - side * w, (0.0, t), col, a)
+            self._vert(pts[i] + side * w, (1.0, t), col, a)
+        tip = self._vert(pts[-1], (0.5, 1.0), col_b, 1.0 - fade)
         for i in range(n - 2):
             a = base + i * 2
             self.f.append((a, a + 1, a + 3, a + 2))
@@ -252,6 +255,7 @@ class Builder:
         self.v += other.v
         self.uv += other.uv
         self.c += other.c
+        self.a += other.a
         self.f += [tuple(i + off for i in face) for face in other.f]
         self.mi += other.mi
 
@@ -520,7 +524,7 @@ def build_head(ctx, parts, rng, start, d0, length, r_axis, outward):
                 p1 = sp + hdir * (L * 0.5)
                 h2 = (hdir + DOWN * (0.15 + 0.3 * rng.random()) + ctx.wind * 0.3).normalized()
                 p2 = p1 + h2 * (L * 0.5)
-                b.strand([sp, p1, p2], rand_perp(hdir, rng), hair_w, fl_base, fl_tip)
+                b.strand([sp, p1, p2], rand_perp(hdir, rng), hair_w, fl_base, fl_tip, fade=0.75)
             # 芒(のぎ): ねじれた細い毛
             if s.awns and rng.random() < 0.7:
                 adir = random_in_cone(sdir, math.radians(35), rng)
@@ -587,6 +591,7 @@ def builder_to_mesh(name, b):
 
     col = np.ones((nv, 4), dtype=np.float32)
     col[:, :3] = srgb_to_linear(np.asarray(b.c, dtype=np.float32))
+    col[:, 3] = np.asarray(b.a, dtype=np.float32)
     ca = me.color_attributes.new("Col", 'FLOAT_COLOR', 'POINT')
     ca.data.foreach_set("color", col.ravel())
 
@@ -642,82 +647,80 @@ def _alpha_setup(mat):
             pass
 
 
-def get_material(kind):
-    name = {"stem": "Susuki_Stem", "leaf": "Susuki_Leaf", "head": "Susuki_Head"}[kind]
-    mat = bpy.data.materials.get(name)
-    if mat is not None:
-        return mat
-    mat = bpy.data.materials.new(name)
+MAT_NAME = "Susuki"
+
+
+def _sock(node, identifier):
+    for sk in node.inputs:
+        if sk.identifier == identifier:
+            return sk
+    return None
+
+
+def build_material_nodes(mat):
+    """シンプルな1マテリアル:
+    頂点カラー → 色相/彩度/明るさ → プリンシプルBSDF
+    頂点アルファ → 綿毛の透け → アルファ"""
     mat.use_nodes = True
     mat.use_backface_culling = False
     nt = mat.node_tree
     nodes, links = nt.nodes, nt.links
     nodes.clear()
 
-    out = nodes.new("ShaderNodeOutputMaterial")
-    out.location = (900, 0)
     vc = nodes.new("ShaderNodeVertexColor")
+    vc.name = "Susuki_Col"
+    vc.label = "頂点カラー(生成時の色)"
     vc.layer_name = "Col"
-    vc.location = (-600, 100)
+    vc.location = (-500, 0)
 
-    # 微妙なムラ
-    noise = nodes.new("ShaderNodeTexNoise")
-    noise.location = (-600, -150)
-    _set_input(noise, ["Scale"], 60.0 if kind != "head" else 20.0)
-    _set_input(noise, ["Detail"], 4.0)
-    ramp = nodes.new("ShaderNodeMapRange")
-    ramp.location = (-400, -150)
-    _set_input(ramp, ["To Min"], 0.82)
-    _set_input(ramp, ["To Max"], 1.12)
-    links.new(noise.outputs["Fac"], ramp.inputs["Value"])
-    mul = nodes.new("ShaderNodeVectorMath")
-    mul.operation = 'SCALE'
-    mul.location = (-200, 50)
-    links.new(vc.outputs["Color"], mul.inputs[0])
-    links.new(ramp.outputs["Result"], mul.inputs["Scale"])
+    hsv = nodes.new("ShaderNodeHueSaturation")
+    hsv.name = "Susuki_HSV"
+    hsv.label = "色調整"
+    hsv.location = (-250, 100)
+    links.new(vc.outputs["Color"], hsv.inputs["Color"])
+
+    fade = nodes.new("ShaderNodeMix")
+    fade.name = "Susuki_Fade"
+    fade.label = "綿毛の透け"
+    fade.data_type = 'FLOAT'
+    fade.location = (-250, -150)
+    _sock(fade, "Factor_Float").default_value = 1.0
+    _sock(fade, "A_Float").default_value = 1.0
+    links.new(vc.outputs["Alpha"], _sock(fade, "B_Float"))
 
     bsdf = nodes.new("ShaderNodeBsdfPrincipled")
-    bsdf.location = (0, 150)
-    links.new(mul.outputs["Vector"], bsdf.inputs["Base Color"])
-    _set_input(bsdf, ["Roughness"], 0.62 if kind != "head" else 0.55)
-    _set_input(bsdf, ["Specular IOR Level", "Specular"], 0.35)
-    if kind == "head":
-        _set_input(bsdf, ["Sheen Weight", "Sheen"], 0.6)
+    bsdf.name = "Susuki_BSDF"
+    bsdf.location = (50, 100)
+    links.new(hsv.outputs["Color"], bsdf.inputs["Base Color"])
+    res = next(o for o in fade.outputs if o.identifier == "Result_Float")
+    links.new(res, bsdf.inputs["Alpha"])
+    bsdf.inputs["Roughness"].default_value = 0.6
+    _set_input(bsdf, ["Specular IOR Level", "Specular"], 0.3)
 
-    trans = nodes.new("ShaderNodeBsdfTranslucent")
-    trans.location = (0, -200)
-    links.new(mul.outputs["Vector"], trans.inputs["Color"])
-    mix = nodes.new("ShaderNodeMixShader")
-    mix.location = (300, 0)
-    mix.inputs["Fac"].default_value = {"stem": 0.1, "leaf": 0.3, "head": 0.45}[kind]
-    links.new(bsdf.outputs[0], mix.inputs[1])
-    links.new(trans.outputs[0], mix.inputs[2])
+    out = nodes.new("ShaderNodeOutputMaterial")
+    out.location = (350, 100)
+    links.new(bsdf.outputs[0], out.inputs["Surface"])
 
-    if kind == "head":
-        # 綿毛の先端ほど透ける
-        uvn = nodes.new("ShaderNodeUVMap")
-        uvn.location = (-200, -450)
-        sep = nodes.new("ShaderNodeSeparateXYZ")
-        sep.location = (0, -450)
-        links.new(uvn.outputs["UV"], sep.inputs[0])
-        mr = nodes.new("ShaderNodeMapRange")
-        mr.location = (200, -450)
-        _set_input(mr, ["To Min"], 0.95)
-        _set_input(mr, ["To Max"], 0.25)
-        links.new(sep.outputs["Y"], mr.inputs["Value"])
-        transp = nodes.new("ShaderNodeBsdfTransparent")
-        transp.location = (300, -250)
-        mix2 = nodes.new("ShaderNodeMixShader")
-        mix2.location = (600, 0)
-        links.new(mr.outputs["Result"], mix2.inputs["Fac"])
-        links.new(transp.outputs[0], mix2.inputs[1])
-        links.new(mix.outputs[0], mix2.inputs[2])
-        links.new(mix2.outputs[0], out.inputs["Surface"])
-        _alpha_setup(mat)
-    else:
-        links.new(mix.outputs[0], out.inputs["Surface"])
-
+    _alpha_setup(mat)
     mat.diffuse_color = (0.75, 0.65, 0.48, 1.0)
+
+
+def material_nodes(mat):
+    """パネルから操作するノード (欠けていれば None)"""
+    if mat is None or not mat.use_nodes:
+        return None
+    n = mat.node_tree.nodes
+    hsv, fade, bsdf = n.get("Susuki_HSV"), n.get("Susuki_Fade"), n.get("Susuki_BSDF")
+    if hsv is None or fade is None or bsdf is None:
+        return None
+    return hsv, fade, bsdf
+
+
+def get_material():
+    mat = bpy.data.materials.get(MAT_NAME)
+    if mat is None:
+        mat = bpy.data.materials.new(MAT_NAME)
+        build_material_nodes(mat)
     return mat
 
 
@@ -780,24 +783,24 @@ def clear_children(root):
 def build_into(root, s, coll):
     parts = generate(s)
     names = {"stem": "Stems", "leaf": "Leaves", "head": "Heads"}
-    mats = [get_material("stem"), get_material("leaf"), get_material("head")]
+    mat = get_material()
     objs = []
     if s.join_parts:
         allb = Builder()
         for k in ("stem", "leaf", "head"):
             allb.extend(parts[k])
+        allb.mi = [0] * len(allb.f)
         me = builder_to_mesh(root.name + "_Mesh", allb)
-        for m in mats:
-            me.materials.append(m)
+        me.materials.append(mat)
         ob = bpy.data.objects.new(root.name + "_Mesh", me)
         ob[PART_KEY] = "all"
         objs.append(ob)
     else:
-        for idx, k in enumerate(("stem", "leaf", "head")):
+        for k in ("stem", "leaf", "head"):
             b = parts[k]
             b.mi = [0] * len(b.f)
             me = builder_to_mesh(root.name + "_" + names[k], b)
-            me.materials.append(mats[idx])
+            me.materials.append(mat)
             ob = bpy.data.objects.new(root.name + "_" + names[k], me)
             ob[PART_KEY] = k
             objs.append(ob)
@@ -1075,6 +1078,18 @@ class SUSUKI_OT_load_settings(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class SUSUKI_OT_reset_material(bpy.types.Operator):
+    bl_idname = "material.susuki_reset"
+    bl_label = "マテリアルを初期化"
+    bl_description = "ススキのマテリアルを初期状態に作り直す(割り当てはそのまま)"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        mat = bpy.data.materials.get(MAT_NAME) or bpy.data.materials.new(MAT_NAME)
+        build_material_nodes(mat)
+        return {'FINISHED'}
+
+
 # ---------------------------------------------------------------------------
 # UI
 # ---------------------------------------------------------------------------
@@ -1137,6 +1152,30 @@ def _sub(label, idname, props, closed=True):
         bl_options=opts, draw=draw))
 
 
+class SUSUKI_PT_material(_PanelBase, bpy.types.Panel):
+    bl_label = "マテリアル"
+    bl_parent_id = "SUSUKI_PT_main"
+
+    def draw(self, context):
+        L = self.layout
+        mat = bpy.data.materials.get(MAT_NAME)
+        nodes = material_nodes(mat)
+        if nodes is None:
+            L.label(text="マテリアル「%s」がありません" % MAT_NAME, icon='INFO')
+            L.operator("material.susuki_reset", icon='MATERIAL')
+            return
+        hsv, fade, bsdf = nodes
+        col = L.column(align=True)
+        col.prop(hsv.inputs["Hue"], "default_value", text="色相")
+        col.prop(hsv.inputs["Saturation"], "default_value", text="彩度")
+        col.prop(hsv.inputs["Value"], "default_value", text="明るさ")
+        col = L.column(align=True)
+        col.prop(bsdf.inputs["Roughness"], "default_value", text="ざらつき(粗さ)")
+        col.prop(_sock(fade, "Factor_Float"), "default_value", text="綿毛の透け")
+        L.operator("material.susuki_reset", icon='FILE_REFRESH')
+        L.label(text="※株全体の色合いは「色・枯れ具合」で", icon='INFO')
+
+
 SUB_PANELS = [
     _sub("株", "SUSUKI_PT_clump",
          ["stem_count", "clump_radius", "height", "height_var", "spread"], closed=False),
@@ -1157,6 +1196,7 @@ SUB_PANELS = [
     _sub("色・枯れ具合", "SUSUKI_PT_color",
          ["dryness", "weathering", "color_variation"]),
     _sub("出力", "SUSUKI_PT_output", ["join_parts"]),
+    SUSUKI_PT_material,
 ]
 
 
@@ -1165,7 +1205,7 @@ def menu_func(self, context):
 
 
 CLASSES = [SusukiSettings, SUSUKI_OT_generate, SUSUKI_OT_regenerate,
-           SUSUKI_OT_new_seed, SUSUKI_OT_load_settings, SUSUKI_PT_main] + SUB_PANELS
+           SUSUKI_OT_new_seed, SUSUKI_OT_load_settings, SUSUKI_OT_reset_material, SUSUKI_PT_main] + SUB_PANELS
 
 
 def register():
