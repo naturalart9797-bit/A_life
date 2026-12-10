@@ -15,7 +15,7 @@
 bl_info = {
     "name": "枯れススキ生成 (Dry Susuki Generator)",
     "author": "A_life",
-    "version": (2, 2, 0),
+    "version": (2, 3, 0),
     "blender": (3, 6, 0),
     "location": "3Dビュー > サイドバー(N) > ススキ",
     "description": "枯れたススキの株(茎・葉・綿毛の穂)を手続き生成",
@@ -30,7 +30,7 @@ import bpy
 import numpy as np
 from bpy.props import (BoolProperty, EnumProperty, FloatProperty,
                        IntProperty, PointerProperty)
-from mathutils import Vector
+from mathutils import Matrix, Vector
 
 UP = Vector((0.0, 0.0, 1.0))
 DOWN = Vector((0.0, 0.0, -1.0))
@@ -62,6 +62,16 @@ def lerp3(a, b, t):
 
 def scale3(c, f):
     return (c[0] * f, c[1] * f, c[2] * f)
+
+
+def var_factor(rng, hv, sigma=0.5, lo=0.15, hi=3.0):
+    """ばらつき係数: hv=0 で常に1、hv=1 で対数正規分布に従う"""
+    f = clamp(rng.lognormvariate(0.0, sigma), lo, hi)
+    return lerp(1.0, f, hv)
+
+
+def rot_z(v, ang):
+    return Matrix.Rotation(ang, 3, 'Z') @ v
 
 
 def any_perp(v):
@@ -405,13 +415,15 @@ def build_stem(ctx, parts, i, base, outward, rel):
     head_len = s.head_length * rng.uniform(0.8, 1.15)
     stem_len = max(0.05, H - head_len * 0.75)
     nseg = max(4, s.stem_segments)
-    bend = s.stem_bend * rng.uniform(0.6, 1.4)
+    hv = s.head_variation
+    bend = s.stem_bend * rng.uniform(0.6, 1.4) * var_factor(rng, hv, 0.6)
     # 穂がなびく方向: 株の外向き と 共通の向き(風向き) を「向きの揃い」で混ぜる
     al = s.head_align
     bend_dir = outward * (1.0 - al) + ctx.wind_dir * al
-    bend_dir += rand_perp(UP, rng) * (0.25 * (1.0 - 0.6 * al))
     bend_dir.z = 0.0
     bend_dir = bend_dir.normalized() if bend_dir.length > 1e-6 else outward.copy()
+    # 穂ごとに向きをずらす (ばらつき)
+    bend_dir = rot_z(bend_dir, rng.gauss(0.0, math.radians(10 + 45 * hv)))
     forces = [
         (DOWN, lambda t: bend * 1.4 * t * t),
         (bend_dir, lambda t: bend * 0.9 * t),
@@ -483,7 +495,13 @@ def build_head(ctx, parts, rng, start, d0, length, r_axis, bend_dir):
     fluff = s.fluffiness
     b = parts["head"]
 
-    hd = s.head_droop * rng.uniform(0.6, 1.4)
+    hv = s.head_variation
+    # 穂ごとの個性: 反り・開き・ふわふわ度・枝数・枝の長さ
+    head_bend = var_factor(rng, hv, 0.6)
+    spread_mul = var_factor(rng, hv, 0.55)
+    len_mul = lerp(1.0, rng.uniform(0.65, 1.3), hv)
+    fluff = clamp(fluff + rng.uniform(-0.35, 0.25) * hv, 0.05, 1.0)
+    hd = s.head_droop * rng.uniform(0.7, 1.3) * head_bend
     axis = grow(start, d0, length, 10,
                 [(bend_dir, lambda t: hd * (0.4 + 1.0 * t)),
                  (DOWN, lambda t: hd * 0.4 * t),
@@ -492,7 +510,7 @@ def build_head(ctx, parts, rng, start, d0, length, r_axis, bend_dir):
     b.tube(axis, [r_axis * (1 - 0.7 * k / 10) for k in range(11)], 4, [rach_col] * 11)
 
     T, Nn, Bn = transport_frames(axis, bend_dir)
-    nr = max(1, s.raceme_count + rng.randint(-2, 2))
+    nr = max(1, int(round(s.raceme_count * lerp(1.0, rng.uniform(0.55, 1.3), hv))) + rng.randint(-1, 1))
     fl_base = vary(pal["fluff"], rng, ctx.cv * 0.6)
     fl_tip = vary(pal["fluff_tip"], rng, ctx.cv * 0.4)
     spk_col = vary(pal["spikelet"], rng, ctx.cv)
@@ -504,12 +522,17 @@ def build_head(ctx, parts, rng, start, d0, length, r_axis, bend_dir):
         p, tan, idx, f = sample(axis, tpos)
         phi = phase + k * 2.39996 + rng.uniform(-0.25, 0.25)
         radial = (Nn[idx] * math.cos(phi) + Bn[idx] * math.sin(phi)).normalized()
-        a = math.radians(s.raceme_spread) * (1.0 - 0.5 * tpos) * rng.uniform(0.5, 1.3)
+        a = math.radians(s.raceme_spread) * (1.0 - 0.5 * tpos) * rng.uniform(0.5, 1.3) * spread_mul
+        if rng.random() < 0.12 * hv:          # たまに暴れて飛び出す枝
+            a *= rng.uniform(1.8, 3.0)
         rd = (tan * math.cos(a) + radial * math.sin(a)).normalized()
-        Lr = s.raceme_length * (1 - 0.5 * tpos) * rng.uniform(0.8, 1.1)
-        rdroop = s.raceme_droop * rng.uniform(0.7, 1.3)
+        Lr = s.raceme_length * (1 - 0.5 * tpos) * len_mul * lerp(rng.uniform(0.85, 1.1), rng.uniform(0.55, 1.2), hv)
+        rdroop = s.raceme_droop * head_bend * lerp(rng.uniform(0.8, 1.2), rng.uniform(0.35, 1.7), hv)
+        # 枝ごとに反る向きも少しずらす
+        rb = bend_dir + radial * (rng.uniform(-0.6, 0.6) * hv)
+        rb = rb.normalized() if rb.length > 1e-6 else bend_dir
         rac = grow(p, rd, Lr, 10,
-                   [(bend_dir, lambda t: rdroop * (0.3 + 1.4 * t)),
+                   [(rb, lambda t: rdroop * (0.3 + 1.4 * t)),
                     (DOWN, lambda t: rdroop * 0.35 * t),
                     (radial, lambda t: 0.15 * fluff * (1.0 - t)),
                     (ctx.wind, lambda t: 1.4)], rng, 0.35)
@@ -853,7 +876,7 @@ PRESETS = {
         basal_leaf_count=30, head_length=0.24, raceme_count=16, raceme_length=0.19,
         raceme_spread=12, raceme_droop=0.9, head_droop=0.7, fluffiness=0.85,
         spikelet_count=28, hairs_per_spikelet=9, hair_length=0.022,
-        dryness=0.15, weathering=0.35, head_align=0.8),
+        dryness=0.15, weathering=0.35, head_align=0.8, head_variation=0.6),
     "WINTER": dict(  # 冬枯れ: 灰色、葉は折れて垂れ、穂は痩せる
         stem_count=16, clump_radius=0.25, height=1.5, height_var=0.25, spread=18,
         stem_bend=0.5, wind_strength=0.1, leaf_per_stem=3, leaf_length=0.5,
@@ -861,7 +884,7 @@ PRESETS = {
         basal_leaf_count=40, head_length=0.22, raceme_count=12, raceme_length=0.16,
         raceme_spread=18, raceme_droop=1.2, head_droop=0.9, fluffiness=0.6,
         spikelet_count=18, hairs_per_spikelet=7, hair_length=0.018,
-        dryness=0.9, weathering=0.9, head_align=0.6),
+        dryness=0.9, weathering=0.9, head_align=0.6, head_variation=0.8),
     "WIND": dict(  # 風になびく
         stem_count=22, clump_radius=0.22, height=1.7, height_var=0.15, spread=10,
         stem_bend=0.3, wind_strength=0.9, leaf_per_stem=3, leaf_length=0.6,
@@ -869,7 +892,7 @@ PRESETS = {
         basal_leaf_count=30, head_length=0.25, raceme_count=16, raceme_length=0.2,
         raceme_spread=8, raceme_droop=1.1, head_droop=0.8, fluffiness=0.8,
         spikelet_count=26, hairs_per_spikelet=8, hair_length=0.022,
-        dryness=0.35, weathering=0.4, head_align=1.0),
+        dryness=0.35, weathering=0.4, head_align=1.0, head_variation=0.45),
     "SINGLE": dict(  # 一輪挿し/月見用の一本
         stem_count=1, clump_radius=0.0, height=1.1, height_var=0.0, spread=0,
         stem_bend=0.25, wind_strength=0.0, leaf_per_stem=2, leaf_length=0.45,
@@ -877,7 +900,7 @@ PRESETS = {
         basal_leaf_count=0, head_length=0.26, raceme_count=18, raceme_length=0.2,
         raceme_spread=12, raceme_droop=0.9, head_droop=0.7, fluffiness=0.9,
         spikelet_count=32, hairs_per_spikelet=10, hair_length=0.022,
-        dryness=0.2, weathering=0.2, head_align=1.0),
+        dryness=0.2, weathering=0.2, head_align=1.0, head_variation=0.3),
     "FIELD": dict(  # 大株(群生)
         stem_count=60, clump_radius=0.55, height=1.8, height_var=0.25, spread=16,
         stem_bend=0.4, wind_strength=0.25, leaf_per_stem=2, leaf_length=0.6,
@@ -885,7 +908,7 @@ PRESETS = {
         basal_leaf_count=80, head_length=0.24, raceme_count=12, raceme_length=0.18,
         raceme_spread=12, raceme_droop=0.9, head_droop=0.7, fluffiness=0.7,
         spikelet_count=18, hairs_per_spikelet=6, hair_length=0.02,
-        dryness=0.5, weathering=0.6, head_align=0.85),
+        dryness=0.5, weathering=0.6, head_align=0.85, head_variation=0.7),
 }
 
 
@@ -961,6 +984,8 @@ class SusukiSettings(bpy.types.PropertyGroup):
     raceme_count: _i("穂の枝数", 16, 1, 60)
     raceme_length: _f("枝の長さ", 0.19, 0.02, 0.6, unit='LENGTH')
     raceme_spread: _f("枝の開き(度)", 12.0, 0.0, 90.0, "主軸からの枝の角度。小さいほど細くまとまる")
+    head_variation: _f("穂のばらつき", 0.6, 0.0, 1.0,
+                       "穂ごとの向き・反り・開き・枝数・ふわふわ度の個体差", subtype='FACTOR')
     head_align: _f("なびく向きの揃い", 0.8, 0.0, 1.0,
                    "0: 株の外側へ放射状 / 1: 全部の穂が風向きの方向へ揃って反る", subtype='FACTOR')
     raceme_droop: _f("枝の反り", 0.9, 0.0, 5.0, "枝がなびく方向へ弓なりに反る強さ")
@@ -1197,7 +1222,7 @@ SUB_PANELS = [
           "leaf_droop", "leaf_roll", "leaf_twist", "break_chance", None, "leaf_segments"]),
     _sub("穂", "SUSUKI_PT_head",
          ["head_length", "head_droop", "raceme_count", "raceme_length",
-          "raceme_spread", "raceme_droop", "head_align"]),
+          "raceme_spread", "raceme_droop", "head_align", "head_variation"]),
     _sub("綿毛", "SUSUKI_PT_fluff",
          ["fluffiness", "spikelet_count", "hairs_per_spikelet", "hair_length",
           "hair_width", "awns"]),
