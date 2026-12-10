@@ -11,7 +11,7 @@ part's colour from the UV X coordinate; the colours come from the panel.
 bl_info = {
     "name": "White Clover Generator (シロツメクサ)",
     "author": "A_life",
-    "version": (1, 6, 0),
+    "version": (1, 7, 0),
     "blender": (3, 0, 0),
     "location": "View3D > Sidebar (N) > Clover  /  Add > Mesh > シロツメクサ",
     "description": "シロツメクサ（白詰草）を手続き的に生成します",
@@ -277,55 +277,81 @@ def add_leaflet(mb, origin, frame, length, p, fold, curl, mark, variation):
         z = fold * abs(x) - curl * (y * y) / length
         return (x, y, z)
 
-    # The pale V-shaped mark ("chevron", apex towards the base) is built
-    # into the topology: for every angle two rings sit exactly on the
-    # inner and outer edge of the mark, so it has clean, smooth edges.
-    half = 0.06
+    # Pale V-shaped mark ("chevron", apex towards the base).  It is a soft
+    # gradient: every vertex gets a mark amount (clover_mask), and extra
+    # rings are placed around the band so the gradient stays smooth.
+    # ``mark`` = (strength, c0, slope, curve, width) chosen per plant.
+    strength, c0, slope, curve, band_w = mark
     n_in = max(2, r_res // 2)
     n_out = max(2, r_res - n_in)
+    band_offsets = (-2.0, -1.0, 0.0, 1.0, 2.0)
+
+    def centre(xn):
+        xr = math.sqrt(xn * xn + 0.04 * 0.04)   # slightly rounded apex
+        return c0 + slope * xr + curve * xr * xr
+
+    def g(theta, f):
+        lp = local_point(theta, f)
+        return lp[1] / length - centre(abs(lp[0]) / length)
 
     def ring_fs(theta):
-        r = length * leaflet_outline(theta, p)
-        denom = math.cos(theta) - 0.75 * width * abs(math.sin(theta))
-        valid = denom > 0.05 and r > 1e-9
-        if valid:
-            fc = 0.30 * length / (r * denom)
-            d = half * length / (r * denom)
-            valid = fc + d <= 0.86
+        # find where the band centre crosses this ray (bisection)
+        if g(theta, 0.98) > 0.0:
+            lo, hi = 0.0, 0.98
+            for _ in range(24):
+                mid = 0.5 * (lo + hi)
+                if g(theta, mid) > 0.0:
+                    hi = mid
+                else:
+                    lo = mid
+            fc = 0.5 * (lo + hi)
+            slope_f = max(1e-3, (g(theta, min(0.99, fc + 0.01)) - g(theta, max(0.0, fc - 0.01))) / 0.02)
+            d = band_w / slope_f
         else:
-            fc, d = 0.8, 0.1
-        fc = min(0.8, max(0.2, fc))
-        d = min(0.12, max(0.03, d))
-        f_in, f_out = max(0.1, fc - d), min(0.95, fc + d)
-        fs = [f_in * j / n_in for j in range(1, n_in + 1)]
-        fs += [f_out + (1.0 - f_out) * j / n_out for j in range(0, n_out + 1)]
-        return fs, valid
+            fc, d = 0.9, 0.05
+        fc = min(0.88, max(0.2, fc))
+        d = min(0.09, max(0.02, d))
+        band = [min(0.97, max(0.05, fc + o * d)) for o in band_offsets]
+        f_lo, f_hi = band[0], band[-1]
+        fs = [f_lo * j / n_in for j in range(1, n_in)]
+        fs += band
+        fs += [f_hi + (1.0 - f_hi) * j / n_out for j in range(1, n_out + 1)]
+        # keep strictly increasing
+        out = []
+        for f in fs:
+            out.append(max(f, out[-1] + 1e-4) if out else f)
+        return out
+
+    def mark_amount(lp, f):
+        if strength <= 0.0:
+            return 0.0
+        xn = abs(lp[0]) / length
+        yn = lp[1] / length
+        m = math.exp(-((yn - centre(xn)) / band_w) ** 2)
+        m *= 1.0 - smoothstep(0.72, 0.96, f)              # fades before the margin
+        m *= 1.0 - 0.35 * math.exp(-(xn / 0.035) ** 2)     # midrib stays greener
+        return strength * m
 
     base = mb.vert(origin, (0.5, 0.0), variation=variation)
     columns = []
-    valid_cols = []
     for k in range(a_res):
         theta = -theta_max + 2.0 * theta_max * k / (a_res - 1)
-        fs, valid = ring_fs(theta)
         col = []
-        for f in fs:
+        for f in ring_fs(theta):
             lp = local_point(theta, f)
             uv = (0.5 + lp[0] / (2.0 * length), lp[1] / length)
             col.append(mb.vert(frame_apply(frame, origin, lp), uv,
+                               clover_mask=mark_amount(lp, f),
                                part_t=f, variation=variation))
         columns.append(col)
-        valid_cols.append(valid)
 
     n_rings = len(columns[0])
     for k in range(a_res - 1):
         mb.face((base, columns[k + 1][0], columns[k][0]), MAT_LEAF)
     for j in range(n_rings - 1):
         for k in range(a_res - 1):
-            c0, c1 = columns[k], columns[k + 1]
-            is_mark = (mark > 0.2 and j == n_in - 1
-                       and valid_cols[k] and valid_cols[k + 1])
-            mb.face((c0[j], c1[j], c1[j + 1], c0[j + 1]), MAT_LEAF,
-                    "mark" if is_mark else None)
+            c0_, c1_ = columns[k], columns[k + 1]
+            mb.face((c0_[j], c1_[j], c1_[j + 1], c0_[j + 1]), MAT_LEAF)
 
 
 def add_leaf(mb, rng, p, start, lean, petiole_len, leaflet_len, mark, young=0.0):
@@ -483,8 +509,14 @@ def add_floret(mb, rng, p, root, d, axis, R, age, bud, variation, seg, rows):
 
 
 def add_plant(mb, rng, p, origin):
-    mark = p["mark_strength"] if rng.random() < p["mark_chance"] else 0.0
-    mark *= rng.uniform(0.7, 1.0)
+    strength = p["mark_strength"] if rng.random() < p["mark_chance"] else 0.0
+    strength *= rng.uniform(0.75, 1.0)
+    # every plant has its own chevron shape
+    mark = (strength,
+            rng.uniform(0.24, 0.4),     # apex position (from leaflet base)
+            rng.uniform(0.25, 0.6),     # how steeply the arms rise
+            rng.uniform(0.0, 0.5),      # arm curvature (V -> crescent)
+            rng.uniform(0.06, 0.11))    # band width
 
     def make_leaf(start, lean, size_f, young=0.0):
         pl = p["petiole_length"] * size_f * (1.0 + rng.uniform(-1, 1) * p["petiole_random"])
@@ -606,7 +638,7 @@ def build_clover(params=None):
         p[key] = p[key] * p["scale"]
     res = max(0, int(p["leaf_resolution"]))
     p["leaf_ang_res"] = 9 + 4 * res
-    p["leaf_rad_res"] = 4 + 2 * res
+    p["leaf_rad_res"] = 3 + res
 
     rng = random.Random(p["seed"])
     mb = MeshBuilder()
@@ -640,7 +672,7 @@ def build_clover(params=None):
 
 COLOR_DEFAULTS = {            # linear RGB
     "leaf_color": (0.045, 0.15, 0.028),
-    "mark_color": (0.24, 0.36, 0.19),
+    "mark_color": (0.36, 0.5, 0.3),
     "stem_color": (0.13, 0.22, 0.06),
     "flower_color": (0.86, 0.86, 0.8),
     "flower_base_color": (0.8, 0.6, 0.6),
@@ -676,11 +708,8 @@ def face_slots(mb):
             return sum(vals[i] for i in face) / n
 
         if mat == MAT_LEAF:
-            if tag == "mark":
-                out.append(SLOT_MARK)
-            else:
-                out.append(SLOT_LEAF + min(LEAF_VARIANTS - 1,
-                                           int(avg("variation") * LEAF_VARIANTS)))
+            out.append(SLOT_LEAF + min(LEAF_VARIANTS - 1,
+                                       int(avg("variation") * LEAF_VARIANTS)))
         elif mat == MAT_FLOWER:
             t = avg("part_t")
             if avg("age") > 0.5:
@@ -698,17 +727,22 @@ def face_slots(mb):
 
 # slot -> (material index, UV x)
 SLOT_LAYOUT = {
-    SLOT_LEAF: (0, 0.25), SLOT_LEAF + 1: (0, 0.75),
-    SLOT_MARK: (0, 1.5), SLOT_STEM: (0, 2.5),
+    SLOT_LEAF: (0, 0.0), SLOT_LEAF + 1: (0, 1.0),   # + mark gradient
+    SLOT_MARK: (0, 0.9), SLOT_STEM: (0, 2.5),
     SLOT_CALYX: (1, 0.5), SLOT_FLOWER_BASE: (1, 1.5),
     SLOT_FLOWER: (1, 2.5), SLOT_WITHERED: (1, 3.5),
 }
 MATERIALS = (
-    # name, roughness, number of UV bands, [(ramp position, colour key, variant)]
-    ("Clover_Leaf", 0.45, 3, [(0.0, "leaf_color", -1), (0.5 / 3, "leaf_color", 1),
-                              (1 / 3, "mark_color", 0), (2 / 3, "stem_color", 0)]),
-    ("Clover_Flower", 0.6, 4, [(0.0, "calyx_color", 0), (0.25, "flower_base_color", 0),
-                               (0.5, "flower_color", 0), (0.75, "withered_color", 0)]),
+    # name, roughness, UV bands, interpolation, [(ramp position, colour key, variant)]
+    # Leaf: band 0 = leaf A -> mark, band 1 = leaf B -> mark (linear
+    # gradients, so the white mark has soft edges), band 2 = stem.
+    ("Clover_Leaf", 0.45, 3, "LINEAR",
+     [(0.05 / 3, "leaf_color", -1), (0.9 / 3, "mark_color", 0),
+      (1.05 / 3, "leaf_color", 1), (1.9 / 3, "mark_color", 0),
+      (2.05 / 3, "stem_color", 0)]),
+    ("Clover_Flower", 0.6, 4, "CONSTANT",
+     [(0.0, "calyx_color", 0), (0.25, "flower_base_color", 0),
+      (0.5, "flower_color", 0), (0.75, "withered_color", 0)]),
 )
 
 
@@ -724,7 +758,7 @@ def variant_color(color, offset, amount):
     return colorsys.hsv_to_rgb(h, sat, val)
 
 
-def _material(name, roughness, bands, stops):
+def _material(name, roughness, bands, interpolation, stops):
     """Texture Coordinate(UV) -> Separate XYZ -> Math(x / bands)
     -> Color Ramp (constant) -> Principled BSDF."""
     mat = bpy.data.materials.new(name)
@@ -759,7 +793,7 @@ def _material(name, roughness, bands, stops):
     links.new(ramp.outputs["Color"], bsdf.inputs["Base Color"])
 
     cr = ramp.color_ramp
-    cr.interpolation = "CONSTANT"
+    cr.interpolation = interpolation
     elements = cr.elements
     elements[0].position = stops[0][0]
     elements[1].position = stops[1][0]
@@ -774,10 +808,10 @@ def _material(name, roughness, bands, stops):
 
 def make_materials(colors, variation):
     mats = []
-    for name, rough, bands, stops in MATERIALS:
+    for name, rough, bands, interp, stops in MATERIALS:
         resolved = [(pos, variant_color(colors[key], off, variation))
                     for pos, key, off in stops]
-        mats.append(_material(name, rough, bands, resolved))
+        mats.append(_material(name, rough, bands, interp, resolved))
     return mats
 
 
@@ -789,8 +823,10 @@ def face_material_uvs(mb):
     for face, slot in zip(mb.faces, slots):
         m, x = SLOT_LAYOUT[slot]
         mat_idx.append(m)
+        leaf = slot < LEAF_VARIANTS
         for vi in face:
-            uvs.append((x, mb.uvs[vi][1]))
+            u = x + 0.05 + 0.85 * min(1.0, mb.attrs["clover_mask"][vi]) if leaf else x
+            uvs.append((u, mb.uvs[vi][1]))
     return mat_idx, uvs
 
 
