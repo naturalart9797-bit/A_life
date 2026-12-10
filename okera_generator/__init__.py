@@ -13,7 +13,7 @@
 bl_info = {
     "name": "Okera Generator (オケラ生成)",
     "author": "Claude",
-    "version": (3, 8, 0),
+    "version": (3, 8, 1),
     "blender": (3, 4, 0),
     "location": "View3D > Add > Mesh > オケラ / サイドバー(N) > オケラ",
     "description": "キク科の多年草オケラ (Atractylodes japonica) を手続き的に生成します",
@@ -202,7 +202,8 @@ def add_blade(bm, M, L, W, mat, peak=0.45, power=0.8, teeth=0, spine=0.0,
         srows.append((tooth_end, "notch"))
         srows.append((tooth_end + (1.0 - tooth_end) * 0.5, "n"))
     else:
-        srows = [(k / rows, "n") for k in range(rows)]
+        # 先端ほど行を細かく（先がなめらかに尖るように）
+        srows = [(1.0 - (1.0 - k / rows) ** 1.4, "n") for k in range(rows)]
 
     def place(x, y, s, extra_z=0.0):
         side = 1 if y >= 0 else -1
@@ -230,7 +231,7 @@ def add_blade(bm, M, L, W, mat, peak=0.45, power=0.8, teeth=0, spine=0.0,
             g = min(1.0, s / cuneate)
             g = g * g * (3.0 - 2.0 * g)          # なめらかな楔形
             w = base_half + (W * shape_width(s, peak, power, acum) - base_half) * g
-            w = max(w, base_half)
+            w = max(w, base_half * (1.0 - s))
         else:
             w = W * max(shape_width(s, peak, power, acum), base_w if s < 0.5 else 0.0)
         if kind == "notch":
@@ -415,8 +416,9 @@ def add_leaf(bm, M, size, n_lobes, p, rng, host_r=0.0):
     dr = p.leaf_droop * 0.35
 
     # 葉柄: 茎の中心から出る細い帯
-    add_blade(bm, M, lp, pw, MAT_LEAF, peak=0.5, power=0.0, rows=8, cols=1,
-              fold=0.3, droop=-arch, rng=rng)
+    # 葉身の付け根と重なる部分がちらつかないよう、帯はわずかに下にずらす
+    add_blade(bm, M @ Matrix.Translation(Vector((0.0, 0.0, -pw * 0.35))), lp, pw, MAT_LEAF,
+              peak=0.5, power=0.0, rows=8, cols=1, fold=0.3, droop=-arch, rng=rng)
 
     # 葉柄の先の座標系（帯の向き z = arch*lp*s^2 の接線に合わせる）
     end = M @ Vector((lp, 0.0, arch * lp))
@@ -427,7 +429,7 @@ def add_leaf(bm, M, size, n_lobes, p, rng, host_r=0.0):
         Mb = (M_end @ Matrix.Translation(Vector((-back, 0.0, 0.0)))
               @ Matrix.Rotation(yaw, 4, "Z") @ Matrix.Rotation(-lift, 4, "Y"))
         add_blade(bm, Mb, length, width, MAT_LEAF, peak=peak, power=0.9,
-                  rows=30, cols=5, fold=0.25, droop=dr, acum=0.4,
+                  rows=30, cols=5, fold=0.25, droop=dr, acum=0.18,
                   wave=0.04, wave_freq=rng.uniform(2.0, 3.0), wave_phase=rng.uniform(0, 6.3),
                   curl=0.05, rng=rng, irregular=p.leaf_irregularity,
                   cuneate=0.28, base_half=pw)
