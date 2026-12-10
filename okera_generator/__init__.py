@@ -13,7 +13,7 @@
 bl_info = {
     "name": "Okera Generator (オケラ生成)",
     "author": "Claude",
-    "version": (2, 0, 0),
+    "version": (2, 1, 0),
     "blender": (3, 4, 0),
     "location": "View3D > Add > Mesh > オケラ / サイドバー(N) > オケラ",
     "description": "キク科の多年草オケラ (Atractylodes japonica) を手続き的に生成します",
@@ -37,7 +37,7 @@ GOLDEN = math.radians(137.507764)
 MAT_NAMES = ("Okera_Stem", "Okera_Leaf", "Okera_Bract", "Okera_Involucre",
              "Okera_Floret_Magenta", "Okera_Floret_White", "Okera_Floret_Pink",
              "Okera_Style_Tip")
-MAT_VERSION = 2
+MAT_VERSION = 3
 
 
 # ---------------------------------------------------------------------------
@@ -482,144 +482,22 @@ def build_okera(p):
     return bm
 
 
-def _mix_rgb(nt, fac, a, b):
-    """色のミックス (ShaderNodeMix / 旧 MixRGB 両対応)。a, b は出力ソケットか RGBA。"""
-    try:
-        n = nt.nodes.new("ShaderNodeMix")
-        n.data_type = "RGBA"
-        ins = (n.inputs[0], n.inputs[6], n.inputs[7])
-        out = n.outputs[2]
-    except Exception:
-        n = nt.nodes.new("ShaderNodeMixRGB")
-        ins = (n.inputs[0], n.inputs[1], n.inputs[2])
-        out = n.outputs[0]
-    for sock, val in zip(ins, (fac, a, b)):
-        if isinstance(val, bpy.types.NodeSocket):
-            nt.links.new(val, sock)
-        else:
-            sock.default_value = val
-    return out
-
-
-def _math(nt, op, a, b=None, c=None):
-    n = nt.nodes.new("ShaderNodeMath")
-    n.operation = op
-    for sock, val in zip(n.inputs, (a, b, c)):
-        if val is None:
-            continue
-        if isinstance(val, bpy.types.NodeSocket):
-            nt.links.new(val, sock)
-        else:
-            sock.default_value = val
-    return n.outputs[0]
-
-
-def _maprange(nt, val, f0, f1, t0, t1):
-    n = nt.nodes.new("ShaderNodeMapRange")
-    n.clamp = True
-    nt.links.new(val, n.inputs[0])
-    n.inputs[1].default_value = f0
-    n.inputs[2].default_value = f1
-    n.inputs[3].default_value = t0
-    n.inputs[4].default_value = t1
-    return n.outputs[0]
-
-
-def _finish(nt, color, rough, translucency, normal=None):
-    """Principled + Translucent をミックスして出力に接続。"""
-    out = nt.nodes.new("ShaderNodeOutputMaterial")
-    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
-    tr = nt.nodes.new("ShaderNodeBsdfTranslucent")
-    mix = nt.nodes.new("ShaderNodeMixShader")
-    for sock in (bsdf.inputs["Base Color"], tr.inputs["Color"]):
-        if isinstance(color, bpy.types.NodeSocket):
-            nt.links.new(color, sock)
-        else:
-            sock.default_value = color
-    bsdf.inputs["Roughness"].default_value = rough
-    if normal is not None:
-        nt.links.new(normal, bsdf.inputs["Normal"])
-        nt.links.new(normal, tr.inputs["Normal"])
-    mix.inputs[0].default_value = translucency
-    nt.links.new(bsdf.outputs[0], mix.inputs[1])
-    nt.links.new(tr.outputs[0], mix.inputs[2])
-    nt.links.new(mix.outputs[0], out.inputs["Surface"])
-
-
-def _uv_sep(nt):
-    tc = nt.nodes.new("ShaderNodeTexCoord")
-    sep = nt.nodes.new("ShaderNodeSeparateXYZ")
-    nt.links.new(tc.outputs["UV"], sep.inputs[0])
-    return sep.outputs[0], sep.outputs[1], tc
-
-
-def _noise(nt, tc, scale, detail=4.0):
-    n = nt.nodes.new("ShaderNodeTexNoise")
-    nt.links.new(tc.outputs["Object"], n.inputs["Vector"])
-    n.inputs["Scale"].default_value = scale
-    n.inputs["Detail"].default_value = detail
-    return n.outputs[0]
-
-
-def _build_leaf(nt, dark, light, vein_freq, translucency):
-    """UV から中肋・側脈を作り、色と凹凸に使う。"""
-    s, v, tc = _uv_sep(nt)
-    d = _math(nt, "ABSOLUTE", _math(nt, "MULTIPLY", _math(nt, "SUBTRACT", v, 0.5), 2.0))
-    midrib = _maprange(nt, d, 0.0, 0.06, 1.0, 0.0)
-    phase = _math(nt, "SUBTRACT", _math(nt, "MULTIPLY", s, vein_freq), _math(nt, "MULTIPLY", d, 1.1))
-    lat = _math(nt, "SINE", _math(nt, "MULTIPLY", phase, 2 * math.pi))
-    lat = _math(nt, "POWER", _math(nt, "MULTIPLY_ADD", lat, 0.5, 0.5), 18.0)
-    lat = _math(nt, "MULTIPLY", lat, _maprange(nt, d, 0.05, 0.95, 0.45, 0.0))
-    vein = _math(nt, "MAXIMUM", midrib, lat)
-    noise = _noise(nt, tc, 60.0)
-    base = _mix_rgb(nt, _maprange(nt, noise, 0.35, 0.65, 0.0, 0.35), dark,
-                    tuple(dark[i] * 0.7 + light[i] * 0.3 for i in range(3)) + (1.0,))
-    col = _mix_rgb(nt, _math(nt, "MULTIPLY", vein, 0.45), base, light)
-    bump = nt.nodes.new("ShaderNodeBump")
-    bump.invert = True
-    bump.inputs["Strength"].default_value = 0.35
-    bump.inputs["Distance"].default_value = 0.0008
-    nt.links.new(vein, bump.inputs["Height"])
-    _finish(nt, col, 0.32, translucency, bump.outputs[0])
-
-
-def _build_involucre(nt):
-    s, v, tc = _uv_sep(nt)
-    tipmask = _maprange(nt, s, 0.55, 1.0, 0.0, 1.0)
-    col = _mix_rgb(nt, tipmask, (0.10, 0.20, 0.05, 1.0), (0.22, 0.08, 0.12, 1.0))
-    _finish(nt, col, 0.45, 0.15)
-
-
-def _build_stem(nt):
-    tc = nt.nodes.new("ShaderNodeTexCoord")
-    noise = _noise(nt, tc, 40.0)
-    col = _mix_rgb(nt, noise, (0.10, 0.16, 0.05, 1.0), (0.22, 0.14, 0.10, 1.0))
-    _finish(nt, col, 0.5, 0.05)
-
-
-def _build_flat(color, rough, trans):
-    def f(nt):
-        _finish(nt, color, rough, trans)
-    return f
-
-
-MAT_BUILDERS = (
-    (_build_stem, (0.14, 0.16, 0.06, 1.0)),
-    (lambda nt: _build_leaf(nt, (0.035, 0.11, 0.02, 1.0), (0.16, 0.30, 0.06, 1.0), 9.0, 0.25),
-     (0.05, 0.14, 0.03, 1.0)),
-    (lambda nt: _build_leaf(nt, (0.06, 0.18, 0.03, 1.0), (0.18, 0.34, 0.08, 1.0), 4.0, 0.3),
-     (0.08, 0.2, 0.04, 1.0)),
-    (_build_involucre, (0.12, 0.18, 0.05, 1.0)),
-    (_build_flat((0.42, 0.02, 0.20, 1.0), 0.5, 0.35), (0.42, 0.02, 0.20, 1.0)),
-    (_build_flat((0.85, 0.85, 0.80, 1.0), 0.55, 0.35), (0.85, 0.85, 0.80, 1.0)),
-    (_build_flat((0.85, 0.50, 0.62, 1.0), 0.55, 0.35), (0.85, 0.50, 0.62, 1.0)),
-    (_build_flat((0.90, 0.78, 0.86, 1.0), 0.5, 0.3), (0.90, 0.78, 0.86, 1.0)),
+# (色, 粗さ) — 各マテリアルは Principled BSDF 1つだけのシンプル構成
+MAT_SETTINGS = (
+    ((0.14, 0.16, 0.06, 1.0), 0.5),   # 茎
+    ((0.05, 0.15, 0.03, 1.0), 0.35),  # 葉
+    ((0.08, 0.20, 0.04, 1.0), 0.45),  # 苞葉
+    ((0.12, 0.18, 0.05, 1.0), 0.45),  # 総苞
+    ((0.42, 0.02, 0.20, 1.0), 0.5),   # 花(紅紫)
+    ((0.85, 0.85, 0.80, 1.0), 0.55),  # 花(白)
+    ((0.85, 0.50, 0.62, 1.0), 0.55),  # 花(淡紅)
+    ((0.90, 0.78, 0.86, 1.0), 0.5),   # 花柱先端
 )
 
 
 def ensure_materials():
     mats = []
-    for name, (builder, viewport) in zip(MAT_NAMES, MAT_BUILDERS):
+    for name, (color, rough) in zip(MAT_NAMES, MAT_SETTINGS):
         m = bpy.data.materials.get(name)
         if m is None:
             m = bpy.data.materials.new(name)
@@ -627,8 +505,14 @@ def ensure_materials():
             m.use_nodes = True
             nt = m.node_tree
             nt.nodes.clear()
-            builder(nt)
-            m.diffuse_color = viewport
+            out = nt.nodes.new("ShaderNodeOutputMaterial")
+            bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+            bsdf.location = (-300, 0)
+            bsdf.inputs["Base Color"].default_value = color
+            bsdf.inputs["Roughness"].default_value = rough
+            nt.links.new(bsdf.outputs[0], out.inputs["Surface"])
+            m.diffuse_color = color
+            m.roughness = rough
             m["okera_ver"] = MAT_VERSION
         mats.append(m)
     return mats
