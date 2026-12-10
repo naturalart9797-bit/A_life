@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Weathered Pebble Generator",
     "author": "A_life",
-    "version": (1, 0, 0),
+    "version": (1, 1, 0),
     "blender": (3, 6, 0),
     "location": "View3D > Add > Mesh > Weathered Pebble / Sidebar (N) > Pebble",
     "description": "Procedurally generate weathered pebbles and stones (風化した小石)",
@@ -27,18 +27,25 @@ ATTR_NAME = "Weathering"
 
 PRESETS = {
     # name: dict of property overrides
-    "RIVER": dict(elongation=1.35, flatness=0.55, lumpiness=0.12, facets=2,
-                  facet_strength=0.4, weathering=14, pit_amount=0.004,
-                  roughness=0.004, lichen=0.0),
+    "RUGGED": dict(elongation=1.15, flatness=0.85, lumpiness=0.2, facets=12,
+                   facet_strength=1.0, facet_depth=0.3, facet_jitter=0.7, chips=6,
+                   weathering=4, edge_rounding=2, pit_amount=0.006, roughness=0.008,
+                   lichen=0.0, dust=0.45),
+    "RIVER": dict(elongation=1.35, flatness=0.55, lumpiness=0.12, facets=3,
+                  facet_strength=0.6, facet_depth=0.25, facet_jitter=0.6, chips=0,
+                  weathering=6, edge_rounding=14, pit_amount=0.004,
+                  roughness=0.004, lichen=0.0, dust=0.0),
     "BEACH": dict(elongation=1.2, flatness=0.45, lumpiness=0.06, facets=0,
-                  facet_strength=0.0, weathering=20, pit_amount=0.002,
-                  roughness=0.002, lichen=0.0),
-    "FIELD": dict(elongation=1.25, flatness=0.75, lumpiness=0.18, facets=6,
-                  facet_strength=0.85, weathering=5, pit_amount=0.015,
-                  roughness=0.010, lichen=0.25),
-    "LIMESTONE": dict(elongation=1.15, flatness=0.8, lumpiness=0.2, facets=4,
-                      facet_strength=0.6, weathering=6, pit_amount=0.035,
-                      roughness=0.008, lichen=0.35),
+                  facet_strength=0.0, chips=0, weathering=20, edge_rounding=0,
+                  pit_amount=0.002, roughness=0.002, lichen=0.0, dust=0.0),
+    "FIELD": dict(elongation=1.25, flatness=0.75, lumpiness=0.18, facets=7,
+                  facet_strength=0.9, facet_depth=0.25, facet_jitter=0.6, chips=3,
+                  weathering=5, edge_rounding=5, pit_amount=0.012,
+                  roughness=0.008, lichen=0.25, dust=0.25),
+    "LIMESTONE": dict(elongation=1.15, flatness=0.8, lumpiness=0.2, facets=5,
+                      facet_strength=0.7, facet_depth=0.25, facet_jitter=0.6, chips=2,
+                      weathering=5, edge_rounding=6, pit_amount=0.035,
+                      roughness=0.008, lichen=0.35, dust=0.1),
 }
 
 
@@ -112,24 +119,56 @@ def build_pebble_bmesh(p, seed):
             d = noise.noise(v.co * p.lump_scale + off, noise_basis='PERLIN_ORIGINAL')
             v.co += n * d * p.lumpiness
 
-    # 3. fracture facets: planar cuts, later rounded by erosion
+    # 3. weathering / erosion of the base body
+    _smooth(bm, p.weathering, 0.5)
+    _volume_scale(bm, 1.0)
+
+    # 4. fracture facets: planar cuts (blocky, broken rock).  Directions are
+    #    spread over the sphere so the facets surround the stone like a crystal.
     if p.facets > 0 and p.facet_strength > 0:
-        for _ in range(p.facets):
+        n = p.facets
+        golden = math.pi * (3.0 - math.sqrt(5.0))
+        rot = (Matrix.Rotation(rng.uniform(0, math.tau), 3, 'Z') @
+               Matrix.Rotation(rng.uniform(0, math.tau), 3, 'X'))
+        dirs = []
+        for i in range(n):
+            z = 1.0 - 2.0 * (i + 0.5) / n
+            r = math.sqrt(max(0.0, 1.0 - z * z))
+            a = golden * i
+            d = Vector((math.cos(a) * r, math.sin(a) * r, z))
+            d = (rot @ (d + _rand_unit(rng) * p.facet_jitter)).normalized()
+            dirs.append(d)
+        rng.shuffle(dirs)
+        for d in dirs:
+            ext = max(v.co.dot(d) for v in bm.verts)
+            h = ext * (1.0 - p.facet_depth * rng.uniform(0.25, 1.3))
+            # facets are not perfectly flat: give each a gentle tilt/warp
+            tilt = _rand_unit(rng) * 0.15 * p.facet_jitter
+            wo = Vector((rng.uniform(-99, 99), rng.uniform(-99, 99), rng.uniform(-99, 99)))
+            for v in bm.verts:
+                # warp the fracture plane so it is a rough, wavy break
+                t = (v.co.dot(d) + tilt.dot(v.co) +
+                     noise.noise(v.co * 2.5 + wo, noise_basis='PERLIN_ORIGINAL') * 0.04 * p.facet_jitter)
+                if t > h:
+                    v.co -= d * (t - h) * p.facet_strength
+
+        # small chips knocked off the new edges
+        for _ in range(p.chips):
             d = _rand_unit(rng)
             ext = max(v.co.dot(d) for v in bm.verts)
-            h = ext * rng.uniform(0.55, 0.85)
+            h = ext * rng.uniform(0.9, 0.97)
             for v in bm.verts:
                 t = v.co.dot(d)
                 if t > h:
                     v.co -= d * (t - h) * p.facet_strength
 
-    # 4. weathering / erosion: round off everything
-    _smooth(bm, p.weathering, 0.5)
+    # 5. round the fracture edges a little (weathering of the new edges)
+    _smooth(bm, p.edge_rounding, 0.5)
     _volume_scale(bm, 1.0)
 
     bm.normal_update()
 
-    # 5. solution pits (voronoi cells) and fine grain roughness
+    # 6. solution pits (voronoi cells) and fine grain roughness
     if p.pit_amount > 0 or p.roughness > 0:
         disp = []
         for v in bm.verts:
@@ -372,6 +411,44 @@ def get_material(p):
         rmix.inputs[1].default_value = 0.85
         links.new(rmix.outputs[0], bsdf.inputs["Roughness"])
 
+    # soil dust settled on upward facing surfaces
+    if p.dust > 0:
+        geo = nodes.new("ShaderNodeNewGeometry")
+        geo.location = (100, -900)
+        sepn = nodes.new("ShaderNodeSeparateXYZ")
+        sepn.location = (300, -900)
+        links.new(geo.outputs["Normal"], sepn.inputs[0])
+        dn = nodes.new("ShaderNodeTexNoise")
+        dn.location = (100, -1100)
+        dn.inputs["Scale"].default_value = 18.0
+        dn.inputs["Detail"].default_value = 8.0
+        links.new(coord, dn.inputs["Vector"])
+        dadd = nodes.new("ShaderNodeMath")
+        dadd.operation = 'MULTIPLY_ADD'
+        dadd.location = (500, -950)
+        links.new(sepn.outputs["Z"], dadd.inputs[0])
+        dadd.inputs[1].default_value = 1.0
+        links.new(dn.outputs["Fac"], dadd.inputs[2])
+        dr = nodes.new("ShaderNodeMapRange")
+        dr.location = (700, -950)
+        links.new(dadd.outputs[0], dr.inputs["Value"])
+        dr.inputs["From Min"].default_value = 1.15
+        dr.inputs["From Max"].default_value = 1.45
+        dr.inputs["To Max"].default_value = p.dust
+        # also gather in cavities
+        dmax = nodes.new("ShaderNodeMath")
+        dmax.operation = 'MAXIMUM'
+        dmax.location = (900, -950)
+        links.new(dr.outputs["Result"], dmax.inputs[0])
+        dcav = nodes.new("ShaderNodeMath")
+        dcav.operation = 'MULTIPLY'
+        dcav.location = (700, -1150)
+        links.new(sep.outputs[0], dcav.inputs[0])
+        dcav.inputs[1].default_value = p.dust
+        links.new(dcav.outputs[0], dmax.inputs[1])
+        _, col = _mix_rgb(nodes, links, dmax.outputs[0], col,
+                          tuple(p.dust_color) + (1.0,), 'MIX')
+
     links.new(col, bsdf.inputs["Base Color"])
 
     # surface bump
@@ -410,6 +487,7 @@ class MESH_OT_weathered_pebble(bpy.types.Operator):
         name="Preset",
         items=[
             ('CUSTOM', "Custom", "Use the values below"),
+            ('RUGGED', "Rugged rock", "Blocky, angular broken rock (ゴツゴツ石)"),
             ('RIVER', "River pebble", "Smooth, flattened river stone (川石)"),
             ('BEACH', "Beach pebble", "Very rounded, polished (浜の小石)"),
             ('FIELD', "Field stone", "Angular, lightly weathered (野石)"),
@@ -427,40 +505,51 @@ class MESH_OT_weathered_pebble(bpy.types.Operator):
     size: FloatProperty(name="Size", default=0.05, min=0.001, unit='LENGTH',
                         description="Approximate radius of a pebble")
     size_variation: FloatProperty(name="Size Variation", default=0.35, min=0.0, max=1.0)
-    subdivisions: IntProperty(name="Resolution", default=5, min=2, max=7,
+    subdivisions: IntProperty(name="Resolution", default=6, min=2, max=7,
                               description="Icosphere subdivisions")
 
-    elongation: FloatProperty(name="Elongation", default=1.3, min=0.5, max=3.0)
-    flatness: FloatProperty(name="Thickness", default=0.65, min=0.15, max=1.5,
+    elongation: FloatProperty(name="Elongation", default=1.15, min=0.5, max=3.0)
+    flatness: FloatProperty(name="Thickness", default=0.85, min=0.15, max=1.5,
                             description="Height relative to width (small = flat)")
     shape_variation: FloatProperty(name="Shape Variation", default=0.35, min=0.0, max=1.0)
-    lumpiness: FloatProperty(name="Lumpiness", default=0.12, min=0.0, max=0.6)
+    lumpiness: FloatProperty(name="Lumpiness", default=0.2, min=0.0, max=0.6)
     lump_scale: FloatProperty(name="Lump Scale", default=1.2, min=0.1, max=6.0)
 
-    facets: IntProperty(name="Fracture Facets", default=3, min=0, max=20)
-    facet_strength: FloatProperty(name="Facet Strength", default=0.7, min=0.0, max=1.0)
+    facets: IntProperty(name="Fracture Facets", default=12, min=0, max=40)
+    facet_strength: FloatProperty(name="Facet Strength", default=1.0, min=0.0, max=1.0)
+    facet_depth: FloatProperty(name="Facet Depth", default=0.3, min=0.02, max=0.6,
+                               description="How deep each fracture plane cuts into the stone")
+    facet_jitter: FloatProperty(name="Facet Irregularity", default=0.7, min=0.0, max=1.5)
+    chips: IntProperty(name="Chips", default=6, min=0, max=40,
+                       description="Small chips knocked off the edges")
+    edge_rounding: IntProperty(name="Edge Rounding", default=2, min=0, max=30,
+                               description="Weathering of the fracture edges")
 
-    weathering: IntProperty(name="Weathering (Erosion)", default=10, min=0, max=60,
+    weathering: IntProperty(name="Body Erosion", default=4, min=0, max=60,
                             description="Rounding of edges by erosion")
-    pit_amount: FloatProperty(name="Pit Depth", default=0.012, min=0.0, max=0.15)
+    pit_amount: FloatProperty(name="Pit Depth", default=0.006, min=0.0, max=0.15)
     pit_scale: FloatProperty(name="Pit Density", default=6.0, min=0.5, max=30.0)
     pit_coverage: FloatProperty(name="Pit Coverage", default=0.6, min=0.0, max=1.0)
-    roughness: FloatProperty(name="Surface Grain", default=0.006, min=0.0, max=0.08)
+    roughness: FloatProperty(name="Surface Grain", default=0.008, min=0.0, max=0.08)
     rough_scale: FloatProperty(name="Grain Scale", default=12.0, min=1.0, max=60.0)
 
     use_material: BoolProperty(name="Material", default=True)
     reuse_material: BoolProperty(name="Share Material", default=True,
                                  description="Overwrite/share one material instead of making new ones")
     base_color: FloatVectorProperty(name="Base Color", subtype='COLOR', size=3,
-                                    min=0.0, max=1.0, default=(0.42, 0.40, 0.37))
+                                    min=0.0, max=1.0, default=(0.36, 0.36, 0.35))
     color_variation: FloatProperty(name="Color Variation", default=0.3, min=0.0, max=0.9)
-    speckles: FloatProperty(name="Speckles", default=0.4, min=0.0, max=1.0)
+    speckles: FloatProperty(name="Speckles", default=0.2, min=0.0, max=1.0)
     dirt: FloatProperty(name="Cavity Dirt", default=0.5, min=0.0, max=1.0)
     edge_wear: FloatProperty(name="Edge Wear", default=0.3, min=0.0, max=1.0)
-    lichen: FloatProperty(name="Lichen", default=0.15, min=0.0, max=1.0)
+    lichen: FloatProperty(name="Lichen", default=0.0, min=0.0, max=1.0)
     lichen_color: FloatVectorProperty(name="Lichen Color", subtype='COLOR', size=3,
                                       min=0.0, max=1.0, default=(0.36, 0.38, 0.17))
-    bump: FloatProperty(name="Bump", default=0.25, min=0.0, max=1.0)
+    bump: FloatProperty(name="Bump", default=0.3, min=0.0, max=1.0)
+    dust: FloatProperty(name="Soil Dust", default=0.45, min=0.0, max=1.0,
+                        description="Dusty soil settled on the upward faces")
+    dust_color: FloatVectorProperty(name="Dust Color", subtype='COLOR', size=3,
+                                    min=0.0, max=1.0, default=(0.40, 0.36, 0.31))
 
     def draw(self, context):
         l = self.layout
@@ -481,13 +570,13 @@ class MESH_OT_weathered_pebble(bpy.types.Operator):
         b.label(text="Shape")
         c = b.column(align=True)
         for k in ("elongation", "flatness", "shape_variation", "lumpiness", "lump_scale",
-                  "facets", "facet_strength"):
+                  "facets", "facet_strength", "facet_depth", "facet_jitter", "chips"):
             c.prop(self, k)
 
         b = l.box()
         b.label(text="Weathering")
         c = b.column(align=True)
-        for k in ("weathering", "pit_amount", "pit_scale", "pit_coverage",
+        for k in ("weathering", "edge_rounding", "pit_amount", "pit_scale", "pit_coverage",
                   "roughness", "rough_scale"):
             c.prop(self, k)
 
@@ -496,7 +585,8 @@ class MESH_OT_weathered_pebble(bpy.types.Operator):
         if self.use_material:
             c = b.column(align=True)
             for k in ("reuse_material", "base_color", "color_variation", "speckles",
-                      "dirt", "edge_wear", "lichen", "lichen_color", "bump"):
+                      "dirt", "edge_wear", "dust", "dust_color", "lichen", "lichen_color",
+                      "bump"):
                 c.prop(self, k)
 
     def execute(self, context):
