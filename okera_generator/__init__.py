@@ -13,7 +13,7 @@
 bl_info = {
     "name": "Okera Generator (オケラ生成)",
     "author": "Claude",
-    "version": (3, 0, 0),
+    "version": (3, 1, 0),
     "blender": (3, 4, 0),
     "location": "View3D > Add > Mesh > オケラ / サイドバー(N) > オケラ",
     "description": "キク科の多年草オケラ (Atractylodes japonica) を手続き的に生成します",
@@ -157,7 +157,7 @@ def add_blade(bm, M, L, W, mat, peak=0.45, power=0.8, teeth=0, spine=0.0,
               tooth_start=0.08, tooth_end=0.95, acum=0.0, wave=0.0, wave_freq=3.0,
               wave_phase=0.0, curl=0.0, spine_base=0.3, spine_fwd=0.9, spine_out=1.0,
               spine_lift=0.0, spine_bell=False, veins=0.0, vein_freq=9.0,
-              rng=None, uv_fn=None):
+              rng=None, uv_fn=None, irregular=0.0):
     """
     ローカル座標 (x=葉の長さ方向, y=幅, z=表面法線) で葉身を作り M で配置する。
     teeth > 0 のとき、葉縁に前向きの刺を作る（spine = 刺の長さ[m]）。
@@ -165,11 +165,24 @@ def add_blade(bm, M, L, W, mat, peak=0.45, power=0.8, teeth=0, spine=0.0,
       spine_fwd / spine_out : 刺の前向き / 外向き成分
       spine_bell : True なら中ほどの刺を長く、基部と先端を短く（羽状の苞葉向け）
     veins > 0 で側脈を凹ませた起伏を付ける。
+    irregular (0..1) で左右非対称・輪郭のゆらぎ・中肋の曲がり・ねじれ・面の凹凸・
+    側脈と鋸歯の不揃いさを加える（自然な葉の崩れ）。
     UV: u = 基部→先端 (0..1), v = 左縁→右縁 (0..1)。uv_fn で差し替え可能。
     """
     rng = rng or random.Random(0)
     uvf = uv_fn or (lambda u, v: (u, v))
     spine_base = min(max(spine_base, 0.04), 0.5)
+    irr = irregular
+    ph = [rng.uniform(0.0, 2 * math.pi) for _ in range(12)]
+    side_w = {1: 1.0 + irr * rng.uniform(-0.10, 0.10), -1: 1.0 + irr * rng.uniform(-0.10, 0.10)}
+    side_v = {1: 0.0, -1: irr * rng.uniform(0.2, 0.5)}  # 側脈を左右で互い違いに
+    bend = irr * rng.uniform(-0.10, 0.10)                 # 中肋の左右への曲がり
+    twist = irr * rng.uniform(-0.22, 0.22)                # 長さ方向のねじれ
+
+    def wnoise(s, side):
+        i = 0 if side > 0 else 3
+        return 1.0 + irr * (0.07 * math.sin(s * 5.3 + ph[i]) + 0.04 * math.sin(s * 12.1 + ph[i + 1])
+                            + 0.02 * math.sin(s * 23.0 + ph[i + 2]))
 
     srows = []
     if teeth > 0:
@@ -178,7 +191,7 @@ def add_blade(bm, M, L, W, mat, peak=0.45, power=0.8, teeth=0, spine=0.0,
         step = (tooth_end - tooth_start) / teeth
         for t in range(teeth):
             j0 = tooth_start + step * t
-            jit = rng.uniform(-0.12, 0.12) * step
+            jit = rng.uniform(-0.12 - 0.10 * irr, 0.12 + 0.10 * irr) * step
             tip_f = 0.62
             for f, kind in ((0.0, "notch"), (0.32, "mid"), (tip_f, "tip"), (tip_f + spine_base * 0.6, "post")):
                 srows.append((j0 + step * f + (jit if kind in ("tip", "post") else 0.0), kind))
@@ -188,15 +201,24 @@ def add_blade(bm, M, L, W, mat, peak=0.45, power=0.8, teeth=0, spine=0.0,
         srows = [(k / rows, "n") for k in range(rows)]
 
     def place(x, y, s, extra_z=0.0):
+        side = 1 if y >= 0 else -1
         au = min(1.0, abs(y) / max(W, 1e-9))
         z = fold * abs(y)
         z += wave * W * au * au * math.sin(2 * math.pi * wave_freq * s + wave_phase + (1.3 if y > 0 else 0.0))
         z -= droop * L * s * s
         z -= curl * W * au ** 3
         if veins > 0.0:
-            ph = s * vein_freq - au * 0.9
-            v = max(0.0, math.cos(2 * math.pi * ph)) ** 6
+            vp = (s * vein_freq + side_v[side]
+                  + irr * 0.3 * math.sin(s * 3.1 + ph[6])
+                  - au * (0.9 + irr * 0.25 * math.sin(s * 4.7 + ph[7] + side)))
+            v = max(0.0, math.cos(2 * math.pi * vp)) ** 6
             z -= veins * W * v * (1.0 - au) * min(1.0, s * 6.0)
+        if irr > 0.0:
+            z += irr * W * 0.025 * math.sin(s * 13.0 + ph[8]) * math.sin(au * 6.0 + ph[9] + side)
+            z += irr * W * 0.012 * math.sin(s * 29.0 + ph[10] + 2.0 * au)
+            y += bend * L * s * s
+            a = twist * s
+            y, z = y * math.cos(a) - z * math.sin(a), y * math.sin(a) + z * math.cos(a)
         return M @ Vector((x, y, z + extra_z))
 
     # 本体の格子: x は単調増加、頂点を前後にずらさない（面の重なり防止）
@@ -210,11 +232,12 @@ def add_blade(bm, M, L, W, mat, peak=0.45, power=0.8, teeth=0, spine=0.0,
         row, uvr = [], []
         for c in range(-cols, cols + 1):
             u = c / cols
-            row.append(bm.verts.new(place(s * L, u * w, s)))
+            sd = 1 if u >= 0 else -1
+            row.append(bm.verts.new(place(s * L, u * w * side_w[sd] * wnoise(s, sd), s)))
             uvr.append(uvf(s, 0.5 + 0.5 * u))
         vrows.append(row)
         uvrows.append(uvr)
-        wrows.append((s, w))
+        wrows.append((s, w, w * side_w[1] * wnoise(s, 1), w * side_w[-1] * wnoise(s, -1)))
         kinds.append(kind)
     tip = bm.verts.new(place(L, 0.0, 1.0))
 
@@ -234,11 +257,15 @@ def add_blade(bm, M, L, W, mat, peak=0.45, power=0.8, teeth=0, spine=0.0,
         for r in range(len(vrows) - 1):
             if kinds[r] != "tip":
                 continue
-            (s0, w0), (s1, w1) = wrows[r], wrows[r + 1]
+            s0, _, r0, l0 = wrows[r]
+            s1, _, r1, l1 = wrows[r + 1]
             sx = 0.5 * (s0 + s1)
             a, b = vrows[r], vrows[r + 1]
             for side in (1.0, -1.0):
-                ln = spine * rng.uniform(0.75, 1.2)
+                if irr > 0.0 and rng.random() < 0.08 * irr:
+                    continue  # ところどころ刺が欠ける
+                w0, w1 = (r0, r1) if side > 0 else (l0, l1)
+                ln = spine * rng.uniform(0.75 - 0.25 * irr, 1.2 + 0.2 * irr)
                 if spine_bell:
                     ln *= 0.35 + 0.65 * math.sin(math.pi * min(1.0, max(0.0, (sx - 0.05) / 0.9)))
                 ax = min(sx * L + ln * spine_fwd, L)
@@ -280,7 +307,8 @@ def add_leaf(bm, M, size, n_lobes, p, rng):
                   fold=0.30, droop=p.leaf_droop * 0.35, cols=5, acum=0.4,
                   wave=0.05, wave_freq=rng.uniform(2.5, 4.0), wave_phase=rng.uniform(0, 6.3),
                   curl=0.06, spine_base=0.08, spine_fwd=1.3, spine_out=0.45,
-                  veins=0.12, vein_freq=rng.uniform(7.5, 9.5), rng=rng)
+                  veins=0.08, vein_freq=rng.uniform(7.5, 9.5), rng=rng,
+                  irregular=p.leaf_irregularity)
 
     # 幅 W は半幅。オケラの葉は長さ:幅 ≒ 2〜2.5:1 の楕円〜卵状楕円形
     if compound:
@@ -415,7 +443,7 @@ def add_head(bm, M, p, rng, floret_mat):
                   fold=0.35, droop=rng.uniform(-0.04, 0.10), cols=2,
                   tooth_start=0.10, tooth_end=0.88, acum=0.2,
                   spine_base=0.5, spine_fwd=0.8, spine_out=0.9, spine_lift=0.25,
-                  spine_bell=True, rng=rng)
+                  spine_bell=True, rng=rng, irregular=p.leaf_irregularity * 0.6)
 
 
 # ---------------------------------------------------------------------------
@@ -649,6 +677,9 @@ class OKERA_OT_generate(bpy.types.Operator):
     spine_length: FloatProperty(name="刺の長さ", default=0.0009, min=0.0, max=0.01, unit="LENGTH",
                                 precision=4)
     leaf_droop: FloatProperty(name="葉の垂れ", default=0.3, min=-0.5, max=1.5)
+    leaf_irregularity: FloatProperty(name="葉の不揃いさ",
+                                     description="左右非対称・輪郭のゆらぎ・ねじれ・凹凸・鋸歯の不揃い",
+                                     default=1.0, min=0.0, max=2.0)
 
     branch_count: IntProperty(name="枝の数", default=4, min=0, max=12)
     branch_start: FloatProperty(name="分枝開始高さ", default=0.62, min=0.2, max=0.9, subtype="FACTOR")
@@ -678,7 +709,8 @@ class OKERA_OT_generate(bpy.types.Operator):
         for k in ("height", "stem_thickness", "stem_lean", "branch_count", "branch_start", "branch_angle"):
             box.prop(self, k)
         box = lay.box(); box.label(text="葉")
-        for k in ("leaf_count", "leaf_size", "compound_ratio", "max_lobes", "teeth", "spine_length", "leaf_droop"):
+        for k in ("leaf_count", "leaf_size", "compound_ratio", "max_lobes", "teeth", "spine_length", "leaf_droop",
+                  "leaf_irregularity"):
             box.prop(self, k)
         box = lay.box(); box.label(text="頭花")
         for k in ("stage", "flower_color", "head_size", "floret_count", "style_length",
