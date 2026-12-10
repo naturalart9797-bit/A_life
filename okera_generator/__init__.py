@@ -13,7 +13,7 @@
 bl_info = {
     "name": "Okera Generator (オケラ生成)",
     "author": "Claude",
-    "version": (2, 1, 0),
+    "version": (2, 2, 0),
     "blender": (3, 4, 0),
     "location": "View3D > Add > Mesh > オケラ / サイドバー(N) > オケラ",
     "description": "キク科の多年草オケラ (Atractylodes japonica) を手続き的に生成します",
@@ -31,13 +31,12 @@ from mathutils import Matrix, Vector
 UP = Vector((0.0, 0.0, 1.0))
 GOLDEN = math.radians(137.507764)
 
-# マテリアルスロットの並び
+# 部位の番号（構築中は face.material_index に入れておき、最後にカラー属性へ変換する）
 (MAT_STEM, MAT_LEAF, MAT_BRACT, MAT_INVOL,
  MAT_MAGENTA, MAT_WHITE, MAT_PINK, MAT_STYLE_TIP) = range(8)
-MAT_NAMES = ("Okera_Stem", "Okera_Leaf", "Okera_Bract", "Okera_Involucre",
-             "Okera_Floret_Magenta", "Okera_Floret_White", "Okera_Floret_Pink",
-             "Okera_Style_Tip")
-MAT_VERSION = 3
+MATERIAL_NAME = "Okera"
+COLOR_ATTR = "Col"
+MAT_VERSION = 4
 
 
 # ---------------------------------------------------------------------------
@@ -482,40 +481,51 @@ def build_okera(p):
     return bm
 
 
-# (色, 粗さ) — 各マテリアルは Principled BSDF 1つだけのシンプル構成
-MAT_SETTINGS = (
-    ((0.14, 0.16, 0.06, 1.0), 0.5),   # 茎
-    ((0.05, 0.15, 0.03, 1.0), 0.35),  # 葉
-    ((0.08, 0.20, 0.04, 1.0), 0.45),  # 苞葉
-    ((0.12, 0.18, 0.05, 1.0), 0.45),  # 総苞
-    ((0.42, 0.02, 0.20, 1.0), 0.5),   # 花(紅紫)
-    ((0.85, 0.85, 0.80, 1.0), 0.55),  # 花(白)
-    ((0.85, 0.50, 0.62, 1.0), 0.55),  # 花(淡紅)
-    ((0.90, 0.78, 0.86, 1.0), 0.5),   # 花柱先端
+# 部位ごとの色（カラー属性に書き込む。リニア RGB）
+PART_COLORS = (
+    (0.14, 0.16, 0.06, 1.0),  # 茎
+    (0.05, 0.15, 0.03, 1.0),  # 葉
+    (0.08, 0.20, 0.04, 1.0),  # 苞葉
+    (0.12, 0.18, 0.05, 1.0),  # 総苞
+    (0.42, 0.02, 0.20, 1.0),  # 花(紅紫)
+    (0.85, 0.85, 0.80, 1.0),  # 花(白)
+    (0.85, 0.50, 0.62, 1.0),  # 花(淡紅)
+    (0.90, 0.78, 0.86, 1.0),  # 花柱先端
 )
 
 
-def ensure_materials():
-    mats = []
-    for name, (color, rough) in zip(MAT_NAMES, MAT_SETTINGS):
-        m = bpy.data.materials.get(name)
-        if m is None:
-            m = bpy.data.materials.new(name)
-        if m.get("okera_ver") != MAT_VERSION:
-            m.use_nodes = True
-            nt = m.node_tree
-            nt.nodes.clear()
-            out = nt.nodes.new("ShaderNodeOutputMaterial")
-            bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
-            bsdf.location = (-300, 0)
-            bsdf.inputs["Base Color"].default_value = color
-            bsdf.inputs["Roughness"].default_value = rough
-            nt.links.new(bsdf.outputs[0], out.inputs["Surface"])
-            m.diffuse_color = color
-            m.roughness = rough
-            m["okera_ver"] = MAT_VERSION
-        mats.append(m)
-    return mats
+def bake_part_colors(bm):
+    """部位番号を面コーナーのカラー属性に書き込み、マテリアル番号を 0 にそろえる。"""
+    lay = bm.loops.layers.float_color.new(COLOR_ATTR)
+    for f in bm.faces:
+        col = PART_COLORS[f.material_index]
+        for loop in f.loops:
+            loop[lay] = col
+        f.material_index = 0
+
+
+def ensure_material():
+    """マテリアルは1つだけ: カラー属性 → Principled BSDF → 出力。"""
+    m = bpy.data.materials.get(MATERIAL_NAME)
+    if m is None:
+        m = bpy.data.materials.new(MATERIAL_NAME)
+    if m.get("okera_ver") != MAT_VERSION:
+        m.use_nodes = True
+        nt = m.node_tree
+        nt.nodes.clear()
+        out = nt.nodes.new("ShaderNodeOutputMaterial")
+        bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+        attr = nt.nodes.new("ShaderNodeVertexColor")
+        attr.layer_name = COLOR_ATTR
+        attr.location = (-500, 0)
+        bsdf.location = (-250, 0)
+        out.location = (100, 0)
+        bsdf.inputs["Roughness"].default_value = 0.45
+        nt.links.new(attr.outputs["Color"], bsdf.inputs["Base Color"])
+        nt.links.new(bsdf.outputs[0], out.inputs["Surface"])
+        m.diffuse_color = (0.1, 0.2, 0.05, 1.0)
+        m["okera_ver"] = MAT_VERSION
+    return m
 
 
 # ---------------------------------------------------------------------------
@@ -585,10 +595,15 @@ class OKERA_OT_generate(bpy.types.Operator):
             for f in bm.faces:
                 f.smooth = False
         me = bpy.data.meshes.new("Okera")
+        bake_part_colors(bm)
         bm.to_mesh(me)
         bm.free()
-        for m in ensure_materials():
-            me.materials.append(m)
+        me.materials.append(ensure_material())
+        attrs = getattr(me, "color_attributes", None)
+        if attrs is not None and COLOR_ATTR in attrs:
+            attrs.active_color = attrs[COLOR_ATTR]
+            if hasattr(attrs, "render_color_index"):
+                attrs.render_color_index = attrs.find(COLOR_ATTR)
 
         obj = bpy.data.objects.new("Okera", me)
         context.collection.objects.link(obj)
