@@ -13,7 +13,7 @@
 bl_info = {
     "name": "Okera Generator (オケラ生成)",
     "author": "Claude",
-    "version": (2, 2, 0),
+    "version": (2, 2, 1),
     "blender": (3, 4, 0),
     "location": "View3D > Add > Mesh > オケラ / サイドバー(N) > オケラ",
     "description": "キク科の多年草オケラ (Atractylodes japonica) を手続き的に生成します",
@@ -183,28 +183,23 @@ def add_blade(bm, M, L, W, mat, peak=0.45, power=0.8, teeth=0, spine=0.0,
         z -= curl * W * au ** 3
         return M @ Vector((x, y, z))
 
-    vrows = []
-    uvrows = []
+    # 本体の格子: 各行は x が単調に増え、頂点を前後にずらさない（面の重なり防止）
+    vrows, uvrows, wrows, kinds = [], [], [], []
     for s, kind in srows:
         w = W * max(shape_width(s, peak, power, acum), base_w if s < 0.5 else 0.0)
-        out = fwd = 0.0
-        if kind == "tip":
-            out = spine
-            fwd = spine * 0.9
-        elif kind == "notch":
+        if kind == "notch":
             w *= (1.0 - notch)
         elif kind == "mid":
             w *= (1.0 - notch * 0.4)
         row, uvr = [], []
         for c in range(-cols, cols + 1):
             u = c / cols
-            au3 = abs(u) ** 3
-            y = u * w + math.copysign(out * au3, u)
-            x = s * L + fwd * au3
-            row.append(bm.verts.new(place(x, y, s)))
-            uvr.append((min(1.0, x / L), 0.5 + 0.5 * u))
+            row.append(bm.verts.new(place(s * L, u * w, s)))
+            uvr.append((s, 0.5 + 0.5 * u))
         vrows.append(row)
         uvrows.append(uvr)
+        wrows.append((s, w))
+        kinds.append(kind)
     tip = bm.verts.new(place(L, 0.0, 1.0))
 
     for r in range(len(vrows) - 1):
@@ -216,6 +211,24 @@ def add_blade(bm, M, L, W, mat, peak=0.45, power=0.8, teeth=0, spine=0.0,
     last, ul = vrows[-1], uvrows[-1]
     for c in range(2 * cols):
         new_face(bm, (last[c], tip, last[c + 1]), mat, (ul[c], (1.0, 0.5), ul[c + 1]))
+
+    # 刺: 縁の辺 (行 r → r+1) に外向き・前向きの三角形を付け足す
+    if spine > 0.0:
+        R = 2 * cols
+        for r in range(len(vrows) - 1):
+            if kinds[r] != "tip":
+                continue
+            (s0, w0), (s1, w1) = wrows[r], wrows[r + 1]
+            sx = 0.5 * (s0 + s1)
+            ax = min(sx * L + spine * 0.9, L)
+            aw = 0.5 * (w0 + w1) + spine
+            a, b = vrows[r], vrows[r + 1]
+            # 右縁: 本体側は b→a の向きなので a→b で辿る
+            apex = bm.verts.new(place(ax, aw, sx))
+            new_face(bm, (a[R], b[R], apex), mat, ((s0, 1.0), (s1, 1.0), (ax / L, 1.0)))
+            # 左縁: 本体側は a→b の向きなので b→a で辿る
+            apex = bm.verts.new(place(ax, -aw, sx))
+            new_face(bm, (b[0], a[0], apex), mat, ((s1, 0.0), (s0, 0.0), (ax / L, 0.0)))
 
 
 # ---------------------------------------------------------------------------
