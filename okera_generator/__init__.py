@@ -13,7 +13,7 @@
 bl_info = {
     "name": "Okera Generator (オケラ生成)",
     "author": "Claude",
-    "version": (3, 5, 0),
+    "version": (3, 7, 0),
     "blender": (3, 4, 0),
     "location": "View3D > Add > Mesh > オケラ / サイドバー(N) > オケラ",
     "description": "キク科の多年草オケラ (Atractylodes japonica) を手続き的に生成します",
@@ -34,7 +34,7 @@ GOLDEN = math.radians(137.507764)
 # 部位の番号（構築中は face.material_index に入れ、最後に 0=緑 / 1=花 にまとめる）
 (MAT_STEM, MAT_LEAF, MAT_BRACT, MAT_INVOL,
  MAT_MAGENTA, MAT_WHITE, MAT_PINK, MAT_STYLE_TIP) = range(8)
-MAT_VERSION = 6
+MAT_VERSION = 7
 
 
 # ---------------------------------------------------------------------------
@@ -102,7 +102,8 @@ def new_face(bm, verts, mat, uvs=None):
     return f
 
 
-def add_tube(bm, pts, radii, mat, sides=8, cap_start=True, cap_end=True, v_range=(0.0, 1.0)):
+def add_tube(bm, pts, radii, mat, sides=8, cap_start=True, cap_end=True, v_range=(0.0, 1.0),
+             swap_uv=False):
     """点列に沿ったチューブ（平行移動フレーム）。"""
     n = len(pts)
     if n < 2:
@@ -144,8 +145,10 @@ def add_tube(bm, pts, radii, mat, sides=8, cap_start=True, cap_end=True, v_range
             va, vb = v_range
             v0 = va + (vb - va) * i / (n - 1)
             v1 = va + (vb - va) * (i + 1) / (n - 1)
-            new_face(bm, (r0[k], r0[k2], r1[k2], r1[k]), mat,
-                     ((u0, v0), (u1, v0), (u1, v1), (u0, v1)))
+            uvs = ((u0, v0), (u1, v0), (u1, v1), (u0, v1))
+            if swap_uv:
+                uvs = tuple((b, a) for a, b in uvs)
+            new_face(bm, (r0[k], r0[k2], r1[k2], r1[k]), mat, uvs)
     if cap_start:
         new_face(bm, list(reversed(rings[0])), mat)
     if cap_end:
@@ -399,14 +402,15 @@ def add_bract(bm, M, length, hs, rng, irr=1.0):
 # 植物の器官
 # ---------------------------------------------------------------------------
 
-def add_leaf(bm, M, size, n_lobes, p, rng):
+def add_leaf(bm, M, size, n_lobes, p, rng, host_r=0.0):
     """
-    M: 葉の付け根の座標系 (x=外向き, z=上向き)。n_lobes=1 なら単葉。
+    M: 葉の付け根の座標系 (x=外向き, z=上向き)。原点は茎（親）の中心、host_r はその半径。
+    葉柄は茎の中から生え、表面のところで広がって茎を抱くようにつながる。n_lobes=1 なら単葉。
     葉柄 → 葉身は同じ向きで連続し、葉身の基部は楔形に細まって葉柄の太さにつながる。
     裂ける葉は、葉柄の先に頂裂片、少し手前に側裂片が順に付く（同じ1点から出さない）。
     """
     compound = n_lobes > 1
-    lp = size * (rng.uniform(0.30, 0.42) if compound else rng.uniform(0.06, 0.12))
+    lp = size * (rng.uniform(0.30, 0.42) if compound else rng.uniform(0.06, 0.12)) + host_r
     r = size * 0.018
     arch = lp * 0.10
     droop = p.leaf_droop * 0.25 + rng.uniform(-0.05, 0.05)
@@ -421,9 +425,24 @@ def add_leaf(bm, M, size, n_lobes, p, rng):
         e = 1e-3
         return (pet(min(1.0, f + e)) - pet(max(0.0, f - e))).normalized()
 
-    fs = [i / 8 for i in range(9)]
-    add_tube(bm, [M @ pet(f) for f in fs], [r * (1.25 - 0.45 * f) for f in fs], MAT_STEM, sides=6,
-             cap_start=False, cap_end=False)
+    # 根元を細かく刻み、茎の表面 (x=host_r) を過ぎたところで太さを急に絞る
+    xs = [0.0, host_r * 0.5, host_r * 0.9, host_r * 1.05, host_r + r * 0.8, host_r + r * 2.0,
+          host_r + r * 4.0]
+    xs = [x for x in xs if x < lp * 0.5] + [lp * f for f in (0.5, 0.65, 0.8, 0.9, 1.0)]
+    xs = sorted(set(round(x, 7) for x in xs))
+    fs = [x / lp for x in xs]
+
+    def pr(x):
+        f = x / lp
+        base = r * (1.25 - 0.45 * f)
+        flare = r * 0.55 * math.exp(-max(0.0, x - host_r) / (r * 1.5))
+        rad = base + flare
+        if x < host_r:                       # 茎の中では茎より太くしない
+            rad = min(rad, host_r * 0.85)
+        return rad
+
+    add_tube(bm, [M @ pet(f) for f in fs], [pr(x) for x in xs], MAT_STEM, sides=10,
+             cap_start=False, cap_end=False, v_range=(0.45, 1.0))
     r_end = r * 0.8
 
     def frame_on_petiole(f, yaw=0.0, lift=0.0):
@@ -435,8 +454,15 @@ def add_leaf(bm, M, size, n_lobes, p, rng):
     def blade(Mb, length, width, peak, base_half):
         # 葉柄の中に少し食い込ませて継ぎ目を隠す
         Mb = Mb @ Matrix.Translation(Vector((-r_end * 0.8, 0.0, 0.0)))
+        dr = p.leaf_droop * 0.35
+        # 葉柄から続く中肋: 葉身の中心線に沿って細くなりながら伸びる
+        mx = [length * f for f in (0.0, 0.04, 0.09, 0.16, 0.24, 0.32)]
+        add_tube(bm, [Mb @ Vector((x, 0.0, -dr * length * (x / length) ** 2 - r_end * 0.35 * x / mx[-1]))
+                      for x in mx],
+                 [r_end * k for k in (1.0, 0.75, 0.55, 0.4, 0.25, 0.08)], MAT_LEAF, sides=8,
+                 cap_start=False, cap_end=False, v_range=(0.0, 0.32), swap_uv=True)
         add_blade(bm, Mb, length, width, MAT_LEAF, peak=peak, power=0.9,
-                  rows=30, cols=5, fold=0.25, droop=p.leaf_droop * 0.35, acum=0.4,
+                  rows=30, cols=5, fold=0.25, droop=dr, acum=0.4,
                   wave=0.04, wave_freq=rng.uniform(2.0, 3.0), wave_phase=rng.uniform(0, 6.3),
                   curl=0.05, rng=rng, irregular=p.leaf_irregularity,
                   cuneate=0.28, base_half=base_half)
@@ -444,15 +470,15 @@ def add_leaf(bm, M, size, n_lobes, p, rng):
     # 幅 W は半幅。オケラの葉は長さ:幅 ≒ 2〜2.5:1 の楕円〜卵状楕円形
     if compound:
         blade(frame_on_petiole(1.0, rng.uniform(-0.06, 0.06)),
-              size * 0.75 * rng.uniform(0.9, 1.1), size * 0.165, 0.45, r_end)
+              size * 0.75 * rng.uniform(0.9, 1.1), size * 0.15, 0.48, r_end)
         pairs = (n_lobes - 1) // 2
         for i in range(pairs):
-            f = 1.0 - (0.10 + 0.16 * i) * rng.uniform(0.85, 1.15)
+            f = 1.0 - (0.03 + 0.12 * i) * rng.uniform(0.85, 1.15)
             for side in (-1.0, 1.0):
-                yaw = math.radians(38.0 + 16.0 * i + rng.uniform(-6, 6)) * side
+                yaw = math.radians(55.0 + 32.0 * i + rng.uniform(-5, 5)) * side
                 k = 0.80 ** (i + 1)
-                blade(frame_on_petiole(f, yaw, rng.uniform(0.05, 0.15)),
-                      size * 0.66 * k * rng.uniform(0.9, 1.08), size * 0.14 * k, 0.48, r_end * 0.7)
+                blade(frame_on_petiole(f, yaw, rng.uniform(0.06, 0.12)),
+                      size * 0.64 * k * rng.uniform(0.9, 1.08), size * 0.125 * k, 0.5, r_end * 0.7)
     else:
         blade(frame_on_petiole(1.0, rng.uniform(-0.06, 0.06)),
               size * 0.85 * rng.uniform(0.9, 1.1), size * 0.19, 0.42, r_end)
@@ -580,6 +606,13 @@ def add_head(bm, M, p, rng, floret_mat, ped_r=0.001):
         add_bract(bm, Mb, ln, hs, rng, irr=max(0.3, p.leaf_irregularity))
 
 
+def add_node(bm, pos, tan, rad, t):
+    """葉や枝が出る節のわずかなふくらみ。"""
+    pts = [pos - tan * rad * 3.0, pos - tan * rad * 1.0, pos + tan * rad * 1.0, pos + tan * rad * 3.0]
+    add_tube(bm, pts, [rad * 0.98, rad * 1.08, rad * 1.1, rad * 0.98], MAT_STEM, sides=12,
+             cap_start=False, cap_end=False, v_range=(t, t))
+
+
 def add_head_leaves(bm, M, ped_r, p, rng, sc):
     """頭花のすぐ下に付く葉（花柄の付け根を包んで隠す）。"""
     n = p.head_leaves
@@ -591,12 +624,12 @@ def add_head_leaves(bm, M, ped_r, p, rng, sc):
         az = az0 + 2 * math.pi * i / n + rng.uniform(-0.4, 0.4)
         radial = Vector((math.cos(az), math.sin(az), 0.0))
         h = -p.head_size * rng.uniform(0.3, 0.9)
-        org = M @ (radial * ped_r + Vector((0.0, 0.0, h)))
+        org = M @ Vector((0.0, 0.0, h))
         elev = math.radians(rng.uniform(35, 60))
         d = R3 @ (radial * math.sin(elev) + UP * math.cos(elev))
         Ml = frame_x(org, d, R3 @ UP)
         size = p.leaf_size * sc * rng.uniform(0.32, 0.48)
-        add_leaf(bm, Ml, size, 1, p, rng)
+        add_leaf(bm, Ml, size, 1, p, rng, host_r=ped_r)
 
 
 # ---------------------------------------------------------------------------
@@ -624,7 +657,7 @@ def build_okera(p):
         stem.append(Vector((0.0, 0.0, H * t)) + off)
     r0 = 0.0026 * sc * p.stem_thickness
     stem_r = [r0 * (1.0 - 0.62 * (i / (N - 1)) ** 0.8) for i in range(N)]
-    add_tube(bm, stem, stem_r, MAT_STEM, sides=8)
+    add_tube(bm, stem, stem_r, MAT_STEM, sides=12)
 
     def sample(t):
         f = min(max(t, 0.0), 1.0) * (N - 1)
@@ -651,14 +684,15 @@ def build_okera(p):
         rel = t / max(bs, 1e-3)
         elev = math.radians(68.0 - 25.0 * rel + rng.uniform(-6, 6))
         d = h * math.sin(elev) + UP * math.cos(elev)
-        M = frame_x(pos + h * rad * 0.8, d, UP)
+        M = frame_x(pos, d, UP)
         size = p.leaf_size * sc * (1.0 - 0.45 * rel) * (0.75 + 0.25 * min(1.0, rel / 0.25))
         size *= rng.uniform(0.88, 1.08)
         if rel <= p.compound_ratio:
             n_lobes = 5 if (p.max_lobes >= 5 and rng.random() < 0.55) else 3
         else:
             n_lobes = 1
-        add_leaf(bm, M, size, n_lobes, p, rng)
+        add_node(bm, pos, tan, rad, t)
+        add_leaf(bm, M, size, n_lobes, p, rng, host_r=rad)
 
     # --- 枝と頭花 ---
     tips = []
@@ -675,27 +709,34 @@ def build_okera(p):
         d0 = h * math.sin(ang) + UP * math.cos(ang)
         blen = H * (0.24 - 0.13 * (j / max(nbr, 1))) * rng.uniform(0.85, 1.1)
         K = 10
-        pts = [pos.copy()]
-        cur = pos.copy()
-        for k in range(1, K + 1):
-            f = k / K
-            dk = (d0 * (1.0 - 0.75 * f) + UP * 0.75 * f).normalized()
-            cur = cur + dk * blen / K
-            pts.append(cur.copy())
         br = rad * 0.7
-        add_tube(bm, pts, [br * (1.0 - 0.3 * k / K) for k in range(K + 1)], MAT_STEM, sides=8)
+        fl = [0.0, rad * 0.5 / blen, rad / blen, (rad + br) / blen, (rad + br * 2.5) / blen,
+              (rad + br * 5.0) / blen]
+        fl = sorted(set([f for f in fl if f < 0.1] + [k / K for k in range(1, K + 1)]))
+        pts, radii = [], []
+        cur = pos.copy()
+        prev = 0.0
+        for f in fl:
+            dk = (d0 * (1.0 - 0.75 * f) + UP * 0.75 * f).normalized()
+            cur = cur + dk * blen * (f - prev)
+            prev = f
+            pts.append(cur.copy())
+            x = f * blen
+            radii.append(br * (1.0 - 0.3 * f) + br * 0.9 * math.exp(-max(0.0, x - rad) / (br * 2.0)))
+        add_node(bm, pos, tan, rad, t)
+        add_tube(bm, pts, radii, MAT_STEM, sides=8, cap_start=False, v_range=(0.55, 1.0))
         tips.append((pts[-1], (pts[-1] - pts[-2]).normalized().lerp(UP, 0.4).normalized(), br * 0.7))
 
         # 枝を抱く小さな葉
-        Ml = frame_x(pos + h * rad, h * math.sin(ang + 0.35) + UP * math.cos(ang + 0.35), UP)
-        add_leaf(bm, Ml, p.leaf_size * sc * rng.uniform(0.35, 0.5), 1, p, rng)
+        Ml = frame_x(pos, h * math.sin(ang + 0.35) + UP * math.cos(ang + 0.35), UP)
+        add_leaf(bm, Ml, p.leaf_size * sc * rng.uniform(0.35, 0.5), 1, p, rng, host_r=rad)
         # 枝の途中の葉
         if rng.random() < 0.85:
-            mid = pts[int(K * 0.7)]
+            mid = pts[len(pts) * 7 // 10]
             az2 = az + rng.uniform(1.5, 2.5)
             h2 = Vector((math.cos(az2), math.sin(az2), 0.0))
             Mm = frame_x(mid, h2 * 0.8 + UP * 0.6, UP)
-            add_leaf(bm, Mm, p.leaf_size * sc * rng.uniform(0.35, 0.5), 1, p, rng)
+            add_leaf(bm, Mm, p.leaf_size * sc * rng.uniform(0.35, 0.5), 1, p, rng, host_r=br * 0.8)
 
     for pos, axis, ped_r in tips:
         Mh = frame_z(pos, axis)
@@ -783,8 +824,8 @@ def _ramp_material(name, axis, stops, rough, sss=0.0, noise=0.0, viewport=None):
 def make_materials(flower_color):
     stem = _ramp_material(   # 茎: UV.y（基部→先）赤褐色 → 緑
         "Okera_Stem", 1,
-        ((0.0, (0.22, 0.08, 0.06)), (0.25, (0.16, 0.13, 0.05)), (0.6, (0.09, 0.17, 0.04)),
-         (1.0, (0.12, 0.20, 0.05))), rough=0.55, noise=0.15)
+        ((0.0, (0.20, 0.09, 0.06)), (0.10, (0.12, 0.15, 0.05)), (0.30, (0.09, 0.17, 0.04)),
+         (1.0, (0.11, 0.20, 0.05))), rough=0.55, noise=0.1)
     leaf = _ramp_material(   # 葉: UV.x（基部→先端）基部は黄緑、全体は濃い緑。光沢あり
         "Okera_Leaf", 0,
         ((0.0, (0.16, 0.24, 0.05)), (0.15, (0.06, 0.15, 0.025)), (0.8, (0.04, 0.12, 0.02)),
