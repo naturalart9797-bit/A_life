@@ -13,7 +13,7 @@
 bl_info = {
     "name": "Okera Generator (オケラ生成)",
     "author": "Claude",
-    "version": (2, 2, 2),
+    "version": (2, 3, 0),
     "blender": (3, 4, 0),
     "location": "View3D > Add > Mesh > オケラ / サイドバー(N) > オケラ",
     "description": "キク科の多年草オケラ (Atractylodes japonica) を手続き的に生成します",
@@ -31,12 +31,10 @@ from mathutils import Matrix, Vector
 UP = Vector((0.0, 0.0, 1.0))
 GOLDEN = math.radians(137.507764)
 
-# 部位の番号（構築中は face.material_index に入れておき、最後にカラー属性へ変換する）
+# 部位の番号（構築中は face.material_index に入れ、最後に 0=緑 / 1=花 にまとめる）
 (MAT_STEM, MAT_LEAF, MAT_BRACT, MAT_INVOL,
  MAT_MAGENTA, MAT_WHITE, MAT_PINK, MAT_STYLE_TIP) = range(8)
-MATERIAL_NAME = "Okera"
-COLOR_ATTR = "Col"
-MAT_VERSION = 4
+MAT_VERSION = 5
 
 
 # ---------------------------------------------------------------------------
@@ -424,10 +422,7 @@ def build_okera(p):
         return pos, tan, rad
 
     def floret_mat():
-        fixed = {"MAGENTA": MAT_MAGENTA, "WHITE": MAT_WHITE, "PINK": MAT_PINK}
-        if p.flower_color in fixed:
-            return fixed[p.flower_color]
-        return rng.choice((MAT_MAGENTA, MAT_WHITE, MAT_PINK))
+        return MAT_MAGENTA
 
     bs = p.branch_start
     az = rng.uniform(0, 2 * math.pi)
@@ -494,51 +489,40 @@ def build_okera(p):
     return bm
 
 
-# 部位ごとの色（カラー属性に書き込む。リニア RGB）
-PART_COLORS = (
-    (0.14, 0.16, 0.06, 1.0),  # 茎
-    (0.05, 0.15, 0.03, 1.0),  # 葉
-    (0.08, 0.20, 0.04, 1.0),  # 苞葉
-    (0.12, 0.18, 0.05, 1.0),  # 総苞
-    (0.42, 0.02, 0.20, 1.0),  # 花(紅紫)
-    (0.85, 0.85, 0.80, 1.0),  # 花(白)
-    (0.85, 0.50, 0.62, 1.0),  # 花(淡紅)
-    (0.90, 0.78, 0.86, 1.0),  # 花柱先端
-)
+# マテリアルは2つ: 緑（茎・葉・苞葉・総苞）と 花（筒状花・花柱）。
+# どちらも Principled BSDF だけ。ソリッド表示でも同じ色に見えるよう表示色も設定する。
+GREEN = ("Okera_Green", (0.06, 0.16, 0.03, 1.0), 0.4)
+FLOWER = {
+    "MAGENTA": ("Okera_Flower_Magenta", (0.42, 0.02, 0.20, 1.0), 0.5),
+    "WHITE": ("Okera_Flower_White", (0.85, 0.85, 0.80, 1.0), 0.55),
+    "PINK": ("Okera_Flower_Pink", (0.85, 0.50, 0.62, 1.0), 0.55),
+}
 
 
-def bake_part_colors(bm):
-    """部位番号を面コーナーのカラー属性に書き込み、マテリアル番号を 0 にそろえる。"""
-    lay = bm.loops.layers.float_color.new(COLOR_ATTR)
-    for f in bm.faces:
-        col = PART_COLORS[f.material_index]
-        for loop in f.loops:
-            loop[lay] = col
-        f.material_index = 0
-
-
-def ensure_material():
-    """マテリアルは1つだけ: カラー属性 → Principled BSDF → 出力。"""
-    m = bpy.data.materials.get(MATERIAL_NAME)
+def simple_material(name, color, rough):
+    m = bpy.data.materials.get(name)
     if m is None:
-        m = bpy.data.materials.new(MATERIAL_NAME)
+        m = bpy.data.materials.new(name)
     if m.get("okera_ver") != MAT_VERSION:
         m.use_nodes = True
         nt = m.node_tree
         nt.nodes.clear()
         out = nt.nodes.new("ShaderNodeOutputMaterial")
         bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
-        attr = nt.nodes.new("ShaderNodeVertexColor")
-        attr.layer_name = COLOR_ATTR
-        attr.location = (-500, 0)
-        bsdf.location = (-250, 0)
-        out.location = (100, 0)
-        bsdf.inputs["Roughness"].default_value = 0.45
-        nt.links.new(attr.outputs["Color"], bsdf.inputs["Base Color"])
+        bsdf.location = (-300, 0)
+        bsdf.inputs["Base Color"].default_value = color
+        bsdf.inputs["Roughness"].default_value = rough
         nt.links.new(bsdf.outputs[0], out.inputs["Surface"])
-        m.diffuse_color = (0.1, 0.2, 0.05, 1.0)
+        m.diffuse_color = color
+        m.roughness = rough
         m["okera_ver"] = MAT_VERSION
     return m
+
+
+def assign_slots(bm):
+    """部位番号を 0=緑 / 1=花 にまとめる。"""
+    for f in bm.faces:
+        f.material_index = 1 if f.material_index >= MAT_MAGENTA else 0
 
 
 # ---------------------------------------------------------------------------
@@ -573,7 +557,7 @@ class OKERA_OT_generate(bpy.types.Operator):
     stage: EnumProperty(name="状態", items=(("BLOOM", "開花", "筒状花が開いた状態"),
                                             ("BUD", "つぼみ", "総苞が閉じた状態")), default="BLOOM")
     flower_color: EnumProperty(name="花色", items=(("MAGENTA", "紅紫", ""), ("WHITE", "白", ""),
-                                                  ("PINK", "淡紅色", ""), ("MIXED", "混在", "")),
+                                                  ("PINK", "淡紅色", "")),
                                default="MAGENTA")
     head_size: FloatProperty(name="頭花の大きさ", description="総苞の高さ", default=0.016,
                              min=0.005, max=0.06, unit="LENGTH", precision=4)
@@ -584,10 +568,6 @@ class OKERA_OT_generate(bpy.types.Operator):
     bract_spread: FloatProperty(name="苞葉の開き(度)", default=62.0, min=5.0, max=95.0)
 
     shade_smooth: BoolProperty(name="スムーズシェード", default=True)
-    show_colors: BoolProperty(
-        name="ソリッド表示で色を見る",
-        description="3Dビューがソリッド表示のとき、カラーを「属性」に切り替えて花や葉の色を表示する",
-        default=True)
 
     def draw(self, context):
         lay = self.layout
@@ -605,7 +585,6 @@ class OKERA_OT_generate(bpy.types.Operator):
                   "bract_count", "bract_length", "bract_spread"):
             box.prop(self, k)
         lay.prop(self, "shade_smooth")
-        lay.prop(self, "show_colors")
 
     def execute(self, context):
         bm = build_okera(self)
@@ -613,22 +592,11 @@ class OKERA_OT_generate(bpy.types.Operator):
             for f in bm.faces:
                 f.smooth = False
         me = bpy.data.meshes.new("Okera")
-        bake_part_colors(bm)
+        assign_slots(bm)
         bm.to_mesh(me)
         bm.free()
-        me.materials.append(ensure_material())
-        attrs = getattr(me, "color_attributes", None)
-        if attrs is not None and COLOR_ATTR in attrs:
-            attrs.active_color = attrs[COLOR_ATTR]
-            if hasattr(attrs, "render_color_index"):
-                attrs.render_color_index = attrs.find(COLOR_ATTR)
-
-        if self.show_colors and context.screen is not None:
-            for area in context.screen.areas:
-                if area.type == "VIEW_3D":
-                    shading = area.spaces.active.shading
-                    if shading.type == "SOLID":
-                        shading.color_type = "VERTEX"  # UI 表示名は「属性」
+        me.materials.append(simple_material(*GREEN))
+        me.materials.append(simple_material(*FLOWER[self.flower_color]))
 
         obj = bpy.data.objects.new("Okera", me)
         context.collection.objects.link(obj)
