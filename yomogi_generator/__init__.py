@@ -18,7 +18,7 @@ v1.1 での主な変更
 bl_info = {
     "name": "Yomogi Generator (ヨモギ生成)",
     "author": "A_life",
-    "version": (1, 6, 0),
+    "version": (1, 7, 0),
     "blender": (3, 6, 0),
     "location": "View3D > Add > Mesh > ヨモギ / サイドバー > ヨモギ",
     "description": "秋 (開花期) のヨモギ (Japanese mugwort) をプロシージャルに生成します",
@@ -39,7 +39,6 @@ from mathutils import Matrix, Vector
 
 TAU = math.tau
 GOLDEN_ANGLE = math.radians(137.5)
-WITHER = 0.25          # 下葉の枯れ具合 (メッシュ属性 yomogi_dry に書き込む)
 WORLD_Z = Vector((0.0, 0.0, 1.0))
 
 MAT_LEAF, MAT_STEM, MAT_FLOWER = 0, 1, 2   # 部位 (頭花だけ別マテリアル)
@@ -642,7 +641,7 @@ def build_yomogi(p):
             width_k = p.leaf_width * (1.0 - 0.45 * s ** 1.4)
             if lobes_k == 0:
                 width_k *= 0.45
-            dry = WITHER * max(0.0, 1.0 - s / 0.3) * srng.uniform(0.5, 1.0)
+            dry = 0.0
 
             lrng = random.Random(srng.random())
             add_leaf(b, origin, d, srng.uniform(-0.25, 0.25),
@@ -710,7 +709,7 @@ def build_yomogi(p):
                 elev = math.radians(crng.uniform(25, 45))
                 bend = elev * crng.uniform(1.2, 1.8)
                 size = p.leaf_length * size_mul * crng.uniform(0.95, 1.3)
-                dry = WITHER * crng.uniform(0.7, 1.0)
+                dry = 0.0
                 lrng = random.Random(crng.random())
                 params = leaf_params(size, p.lobes, p.lobe_depth, p.leaf_width,
                                      bend, lrng, petiole=0.28)
@@ -847,25 +846,77 @@ def _new_material(name):
     return mat, nt
 
 
-def _simple_material(name, color, roughness):
-    """Principled BSDF だけのマテリアル. 色は Base Color を変えるだけ."""
-    mat, nt = _new_material(name)
+def _mix(nt, a, b, fac, loc, label):
+    """Mix ノード (カラー). a / b は色の値かソケット, fac はソケット."""
+    m = nt.nodes.new("ShaderNodeMix")
+    m.data_type = 'RGBA'
+    m.label = label
+    m.location = loc
+    ins = {sk.identifier: sk for sk in m.inputs}
+    nt.links.new(fac, ins["Factor_Float"])
+    for key, val in (("A_Color", a), ("B_Color", b)):
+        if isinstance(val, bpy.types.NodeSocket):
+            nt.links.new(val, ins[key])
+        else:
+            ins[key].default_value = tuple(val) + (1.0,)
+    return {sk.identifier: sk for sk in m.outputs}["Result_Color"]
+
+
+def _noise(nt, scale, loc):
+    n = nt.nodes.new("ShaderNodeTexNoise")
+    n.label = "色ムラ"
+    n.location = loc
+    _set_input(n, ["Scale"], scale)
+    _set_input(n, ["Detail"], 2.0)
+    return n.outputs["Fac"]
+
+
+def _bsdf(nt, color_socket, roughness, sheen):
     bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
-    bsdf.inputs["Base Color"].default_value = tuple(color) + (1.0,)
+    nt.links.new(color_socket, bsdf.inputs["Base Color"])
     _set_input(bsdf, ["Roughness"], roughness)
+    _set_input(bsdf, ["Sheen Weight", "Sheen"], sheen)
     out = nt.nodes.new("ShaderNodeOutputMaterial")
     out.location = (350, 0)
     nt.links.new(bsdf.outputs[0], out.inputs["Surface"])
+    return bsdf
+
+
+def _finish(mat, color):
     mat.diffuse_color = tuple(color) + (1.0,)     # ソリッド表示の色
     if hasattr(mat, "use_backface_culling"):
         mat.use_backface_culling = False
     return mat
 
 
+def make_leaf_material(p):
+    """葉と茎.
+
+    Noise → Mix (表の色 1 / 2) → Mix (表 / 裏, Backfacing) → Principled BSDF
+    """
+    mat, nt = _new_material("Yomogi_Leaf")
+    fac = _noise(nt, p.leaf_noise_scale, (-750, 250))
+    top = _mix(nt, p.leaf_color, p.leaf_color2, fac, (-500, 200), "表の色 1 / 2")
+    geo = nt.nodes.new("ShaderNodeNewGeometry")
+    geo.location = (-500, -150)
+    col = _mix(nt, top, p.underside_color, geo.outputs["Backfacing"], (-250, 0),
+               "表 / 裏")
+    _bsdf(nt, col, p.leaf_roughness, p.leaf_sheen)
+    return _finish(mat, p.leaf_color)
+
+
+def make_flower_material(p):
+    """頭花. Noise → Mix (花の色 1 / 2) → Principled BSDF."""
+    mat, nt = _new_material("Yomogi_Flower")
+    fac = _noise(nt, 150.0, (-500, 150))
+    col = _mix(nt, p.flower_color, p.flower_color2, fac, (-250, 0), "花の色 1 / 2")
+    _bsdf(nt, col, 0.8, 0.3)
+    return _finish(mat, p.flower_color)
+
+
 def make_materials(p):
-    """葉 (茎も共通) と頭花の 2 つ."""
-    return (_simple_material("Yomogi_Leaf", p.leaf_color, 0.6),
-            _simple_material("Yomogi_Flower", p.flower_color, 0.8))
+    """スロット順: 葉 (茎も共通) / 頭花."""
+    return make_leaf_material(p), make_flower_material(p)
 
 
 # ---------------------------------------------------------------------------
@@ -926,10 +977,23 @@ class MESH_OT_yomogi_add(bpy.types.Operator):
 
     # 品質・色
     detail: FloatProperty(name="ディテール", default=1.0, min=0.3, max=3.0)
-    leaf_color: FloatVectorProperty(name="葉の色", subtype='COLOR', size=3,
-                                    default=(0.06, 0.13, 0.035), min=0.0, max=1.0)
-    flower_color: FloatVectorProperty(name="花の色", subtype='COLOR', size=3,
-                                      default=(0.32, 0.22, 0.12), min=0.0, max=1.0)
+    leaf_color: FloatVectorProperty(name="葉 (表) 色 1", subtype='COLOR', size=3,
+                                    default=(0.05, 0.12, 0.03), min=0.0, max=1.0)
+    leaf_color2: FloatVectorProperty(name="葉 (表) 色 2", subtype='COLOR', size=3,
+                                     default=(0.10, 0.16, 0.04), min=0.0, max=1.0,
+                                     description="色 1 とノイズで混ぜて色ムラを作る")
+    underside_color: FloatVectorProperty(name="葉 (裏・白い綿毛)", subtype='COLOR', size=3,
+                                         default=(0.45, 0.50, 0.42), min=0.0, max=1.0)
+    leaf_noise_scale: FloatProperty(name="色ムラの細かさ", default=25.0, min=0.0, max=500.0)
+    leaf_roughness: FloatProperty(name="葉の粗さ", default=0.6, min=0.0, max=1.0,
+                                  subtype='FACTOR')
+    leaf_sheen: FloatProperty(name="綿毛のつや (Sheen)", default=0.5, min=0.0, max=1.0,
+                              subtype='FACTOR')
+    flower_color: FloatVectorProperty(name="花 色 1", subtype='COLOR', size=3,
+                                      default=(0.36, 0.26, 0.13), min=0.0, max=1.0)
+    flower_color2: FloatVectorProperty(name="花 色 2", subtype='COLOR', size=3,
+                                       default=(0.42, 0.36, 0.16), min=0.0, max=1.0,
+                                       description="色 1 とノイズで混ぜて色ムラを作る")
 
     def draw(self, context):
         col = self.layout.column()
@@ -967,7 +1031,8 @@ class MESH_OT_yomogi_add(bpy.types.Operator):
 
         box = col.box()
         box.label(text="色", icon='COLOR')
-        for n in ("leaf_color", "flower_color"):
+        for n in ("leaf_color", "leaf_color2", "underside_color", "leaf_noise_scale",
+                  "leaf_roughness", "leaf_sheen", "flower_color", "flower_color2"):
             box.prop(self, n)
 
     def execute(self, context):
