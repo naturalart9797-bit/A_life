@@ -18,7 +18,7 @@ v1.1 での主な変更
 bl_info = {
     "name": "Yomogi Generator (ヨモギ生成)",
     "author": "A_life",
-    "version": (1, 4, 0),
+    "version": (1, 5, 0),
     "blender": (3, 6, 0),
     "location": "View3D > Add > Mesh > ヨモギ / サイドバー > ヨモギ",
     "description": "秋 (開花期) のヨモギ (Japanese mugwort) をプロシージャルに生成します",
@@ -148,131 +148,172 @@ def _smooth(t):
     return t * t * (3.0 - 2.0 * t)
 
 
-def _serration(s, n, amp, phase, s0=0.12, s1=0.96):
-    """前向きの鋸歯 (のこぎり波). 1 以下の係数を返す."""
-    if n <= 0 or amp <= 0.0 or s <= s0 or s >= s1:
-        return 1.0
-    k = (s - s0) / (s1 - s0)
-    saw = _frac(k * n + phase)
-    tooth = saw ** 0.45                    # 丸く膨らんで鋭く切れ込む → 先端向きの小裂片
-    env = math.sin(math.pi * k) ** 0.5
-    return 1.0 - amp * env * (1.0 - tooth)
+def _teeth_add(s, w, teeth):
+    """明示的な小裂片・粗い鋸歯の張り出し量.
+
+    teeth: [(位置 st, 大きさ a, 幅 wl)]. 緩やかに張り出して先端で尖り、
+    その直後で鋭く切れ込む → 葉先の方向を向いた尖った小裂片になる.
+    """
+    add = 0.0
+    for st, a, wl in teeth:
+        d = s - st
+        if -wl < d <= 0.0:
+            add = max(add, a * w * (1.0 + d / wl) ** 1.6)
+        elif 0.0 < d < wl * 0.3:
+            add = max(add, a * w * (1.0 - d / (wl * 0.3)) ** 0.8)
+    return add
 
 
 def _lobe_core(s, w):
-    """長楕円形〜披針形の裂片の半幅 (先はやや鋭頭)."""
+    """披針形の裂片の芯の半幅 (先は鋭尖)."""
     s = min(1.0, max(0.0, s))
-    return w * (1.0 - s ** 1.8) ** 0.85 * (0.75 + 0.25 * math.sin(math.pi * s))
+    return w * (1.0 - s ** 2.4) ** 0.7 * (0.8 + 0.2 * math.sin(math.pi * s))
+
+
+def _make_teeth(rng, count, s0, s1, size, wl):
+    if count <= 0:
+        return []
+    out = []
+    for i in range(count):
+        t = (i + 0.5) / count
+        st = s0 + (s1 - s0) * t + rng.uniform(-0.04, 0.04)
+        out.append((st, size * (1.0 - 0.35 * t) * rng.uniform(0.75, 1.2), wl))
+    return out
+
+
+def _lobe_points(out, origin_x, origin_y, th, lk, w, base_hw, teeth_lo, teeth_hi,
+                 ns, anchor, tilt, curve):
+    """1 枚の側裂片の輪郭 (下縁を外へ → 上縁を戻る).
+
+    放射の起点は裂片の中心線上 (基部では中肋上) に置く. 同じ s の下縁・上縁の点は
+    同じ起点を共有するので、裂片がどんな形でもメッシュが折り返さない.
+    """
+    ax_x, ax_y = math.sin(th), math.cos(th)
+    nx, ny = -math.cos(th), math.sin(th)        # 軸に垂直 (葉先側)
+    inv = 1.0 / max(math.sin(th), 0.2)
+
+    def pt(s, side, teeth):
+        core = _lobe_core(s, w)
+        hw = base_hw + (core - base_hw) * _smooth(s / 0.25)
+        t_add = _teeth_add(s, w, teeth)
+        hw += t_add
+        k = _smooth(s / 0.25)                   # 基部は縦方向、外側は軸に垂直にずらす
+        ox = side * hw * nx * k
+        oy = side * hw * (ny * k + inv * (1.0 - k))
+        cx = origin_x + ax_x * s * lk           # 中心線
+        cy = origin_y + ax_y * s * lk + curve * s * s
+        tz = tilt * s ** 1.5
+        a_x = cx - origin_x * (1.0 - _smooth(s / 0.12))  # 起点: 基部では中肋へ寄せる
+        return (cx + ox, cy + oy, a_x, cy, tz, tz)
+
+    for i in range(ns + 1):
+        out.append(pt(i / ns, -1.0, teeth_lo))
+    for i in range(ns - 1, -1, -1):
+        out.append(pt(i / ns, 1.0, teeth_hi))
 
 
 def _half_outline(L, W, lobes, depth, slant, teeth, petiole, stipules, rng, detail,
                   lobe_curve=0.0):
     """葉の片側 (x >= 0) の輪郭点列.
 
-    各要素 (x, y, anchor_y, tilt): anchor_y は中肋上の放射の起点,
-    tilt は裂片ごとの上下のうねり (z オフセット, 先端で最大).
+    ヨモギの葉: 羽状に深裂し、披針形の側裂片がはっきり離れて並ぶ.
+    各裂片の縁 (特に葉先側) に 1〜3 個の尖った小裂片があり、頂裂片は 3 裂する.
+
+    各要素 (x, y, ax, ay, az, tilt): (ax, ay, az) は放射の起点,
+    tilt は輪郭点の上下のうねり (z オフセット).
     点は中肋の起点から見て反時計回りに並ぶ.
     """
     out = []
-    ns = max(6, int(12 * detail))           # 裂片 1 枚あたりのサンプル数 (片縁)
+    ns = max(8, int(14 * detail))           # 裂片 1 枚あたりのサンプル数 (片縁)
     y0 = L * petiole
     blade = L - y0
     pw = L * 0.011                          # 葉柄の半幅
-    rach = L * 0.016 + W * (1.0 - depth) * 0.85  # 湾入の底 (中肋からの距離)
+    rach = L * 0.012 + W * (1.0 - depth) * 0.55  # 湾入の底 (中肋からの距離)
 
     # ---- 葉柄 + 仮托葉 ----
-    out.append((pw, 0.0, 0.0, 0.0))
+    out.append((pw, 0.0, 0.0, 0.0, 0.0, 0.0))
     if stipules > 0.0 and y0 > L * 0.06:
         ys = L * 0.035
-        sl = L * 0.075 * stipules
-        th = math.radians(62)
-        ssp = L * 0.03
-        sw = 0.5 * ssp * math.sin(th)
-        for i in range(ns + 1):
-            s = i / ns
-            hw = _lobe_core(s, sw) * _serration(s, 2, 0.5 * teeth, 0.3)
-            out.append((pw + math.sin(th) * s * sl,
-                        ys + math.cos(th) * s * sl - hw / math.sin(th), ys, 0.0))
-        for i in range(ns, -1, -1):
-            s = i / ns
-            hw = _lobe_core(s, sw) * _serration(s, 2, 0.5 * teeth, 0.75)
-            out.append((pw + math.sin(th) * s * sl,
-                        ys + math.cos(th) * s * sl + hw / math.sin(th), ys, 0.0))
+        sl = L * 0.08 * stipules
+        sw = L * 0.012
+        _lobe_points(out, pw, ys, math.radians(60), sl, sw, sw * 0.6,
+                     [], [(0.45, 0.8, 0.3)], max(6, ns // 2), ys, 0.0, 0.0)
     npet = max(2, int(4 * detail))
     for i in range(1, npet + 1):
         y = y0 * i / npet
-        out.append((pw * (1.0 + 0.6 * i / npet), y, y, 0.0))
+        out.append((pw * (1.0 + 0.5 * i / npet), y, 0.0, y, 0.0, 0.0))
 
     # ---- 側裂片 ----
-    if lobes > 0:
-        tf = {1: 0.46, 2: 0.36}.get(lobes, 0.30)
-    else:
-        tf = 1.0
-    t0 = 0.03
+    tf = {0: 1.0, 1: 0.48, 2: 0.38}.get(lobes, 0.32)
+    t0 = 0.02
     y_lobe0 = y0 + t0 * blade
     y_term = y0 + (1.0 - tf) * blade if lobes > 0 else y0
     if lobes > 0:
-        out.append((rach, y_lobe0, y_lobe0, 0.0))
+        out.append((rach, y_lobe0, 0.0, y_lobe0, 0.0, 0.0))
         sp = (y_term - y_lobe0) / lobes
         shift = rng.uniform(-0.12, 0.12) * sp     # 左右でずれる (亜対生)
         for k in range(lobes):
             yk = y_lobe0 + (k + 0.5) * sp + shift
             rel = k / max(lobes - 1, 1)
-            th = math.radians(84.0 - 42.0 * slant - 18.0 * rel + rng.uniform(-5, 5))
-            th = max(math.radians(25), min(math.radians(88), th))
-            env = 0.72 + 0.28 * math.sin(math.pi * (k + 1) / (lobes + 1))
-            if k == 0 and lobes > 1:
-                env *= 0.86
+            th = math.radians(80.0 - 35.0 * slant - 15.0 * rel + rng.uniform(-6, 6))
+            th = max(math.radians(30), min(math.radians(88), th))
+            # 葉全体は卵形: 中ほどの裂片が最も長く、最下の裂片は短い
+            env = 0.4 + 0.6 * math.sin(math.pi * (k + 0.7) / (lobes + 0.9))
             env *= rng.uniform(0.9, 1.08)
-            reach = max(W * env - rach, W * 0.15)
+            reach = max(W * env - rach, W * 0.2)
             lk = reach / math.sin(th)
-            w = 0.5 * sp * math.sin(th) * 1.12
-            base_hw = 0.46 * sp * math.sin(th)
+            w = min(0.36 * sp, 0.36 * lk)           # 長楕円形の裂片、間ははっきり空く
+            base_hw = min(0.95 * w, 0.42 * sp * math.sin(th))   # 湾入が潰れないように
             tilt = rng.uniform(-0.12, 0.12) * lk
-            # 二次裂片: 大きな葉 (多裂) ほど深い
-            n2 = 2 + (1 if teeth > 0.55 else 0)
-            amp2 = (0.1 + 0.3 * teeth) * min(1.0, 0.45 + 0.2 * lobes)
-            ph_p, ph_d = rng.uniform(0.1, 0.5), rng.uniform(0.5, 0.9)
-            ax_y = math.cos(th)
-            lc = lobe_curve * lk * rng.uniform(0.7, 1.3)     # 裂片が先端側へ鎌状に曲がる
-            ax_x = math.sin(th)
-            for i in range(ns + 1):                 # 下 (基部) 側の縁: 外へ
-                s = i / ns
-                hw = base_hw + (_lobe_core(s, w) - base_hw) * _smooth(s / 0.3)
-                hw *= _serration(s, n2, amp2, ph_p, 0.18, 0.95)
-                out.append((rach + ax_x * s * lk,
-                            yk + ax_y * s * lk + lc * s * s - hw / math.sin(th), yk,
-                            tilt * s ** 1.5))
-            for i in range(ns - 1, -1, -1):         # 上 (先端) 側の縁: 戻る
-                s = i / ns
-                hw = base_hw + (_lobe_core(s, w) - base_hw) * _smooth(s / 0.3)
-                hw *= _serration(s, n2 + 1, amp2 * 1.1, ph_d, 0.15, 0.95)
-                out.append((rach + ax_x * s * lk,
-                            yk + ax_y * s * lk + lc * s * s + hw / math.sin(th), yk,
-                            tilt * s ** 1.5))
+            big = lk / max(L, 1e-6)                 # 大きな裂片ほど小裂片が多い
+            n_hi = int(round(teeth * (1.2 + 3.0 * big))) + (1 if teeth > 0.2 else 0)
+            n_lo = max(0, n_hi - 1)
+            amp = 0.35 + 0.65 * teeth
+            t_hi = _make_teeth(rng, min(n_hi, 3), 0.28, 0.78, amp, 0.2)
+            t_lo = _make_teeth(rng, min(n_lo, 2), 0.38, 0.75, amp * 0.8, 0.18)
+            lc = lobe_curve * lk * rng.uniform(0.7, 1.3)     # 鎌状に葉先側へ曲がる
+            _lobe_points(out, rach, yk, th, lk, w, base_hw, t_lo, t_hi, ns, yk, tilt, lc)
             ysin = y_lobe0 + (k + 1) * sp
-            if k < lobes - 1:
-                out.append((rach, ysin, ysin, 0.0))
+            out.append((rach, ysin, 0.0, ysin, 0.0, 0.0))
 
-    # ---- 頂裂片 (3 裂しやすい) ----
+    # ---- 頂裂片: 1 対の小さな側片 + 披針形の先端 (= 3 裂) ----
     lt = L - y_term
-    nt = max(12, int(26 * detail))
+    nt = max(12, int(22 * detail))
     if lobes > 0:
-        wt = W * (0.5 + 0.1 * (3 - min(lobes, 3)))
-        n2, amp2 = 2, 0.15 + 0.3 * teeth
-        start_w = rach
+        y_side = y_term + 0.14 * lt
+        th = math.radians(42 + rng.uniform(-5, 5))
+        wt = W * 0.3
+        lk = wt * 1.15 / math.sin(th)
+        w = 0.3 * lk
+        t_side = _make_teeth(rng, 1 if teeth > 0.4 else 0, 0.45, 0.6, 0.5 * teeth, 0.2)
+        _lobe_points(out, rach * 0.8, y_side, th, lk, w,
+                     min(0.9 * w, 0.12 * lt * math.sin(th)), [], t_side,
+                     max(8, ns * 3 // 4), y_side, rng.uniform(-0.08, 0.08) * lk,
+                     lobe_curve * lk)
+        y_tip = y_side + 0.2 * lt
+        out.append((rach * 0.7, y_tip, 0.0, y_tip, 0.0, 0.0))
+        tip_len = L - y_tip
+        tip_w = min(wt * 1.05, tip_len * 0.38)
+        t_tip = _make_teeth(rng, 1 if teeth > 0.5 else 0, 0.45, 0.55, 0.45 * teeth, 0.18)
+        start_w = rach * 0.7
+        y_start = y_tip
+        shape_p = 1.3
     else:
-        wt = W
-        n2, amp2 = 4, 0.1 * teeth
+        tip_len = lt
+        tip_w = W
+        t_tip = _make_teeth(rng, int(round(1 + 2 * teeth)), 0.35, 0.8, 0.18 * teeth, 0.12)
         start_w = pw * 1.4
-    ph = rng.uniform(0.2, 0.5)
+        y_start = y_term
+        shape_p = 1.6
     for i in range(nt + 1):
         s = i / nt
-        core = wt * (1.0 - s ** 1.4) * (0.65 + 0.45 * math.sin(math.pi * s))
+        core = tip_w * (1.0 - s ** shape_p) * (0.6 + 0.4 * math.sin(math.pi * s))
         hw = start_w + (core - start_w) * _smooth(s / (0.3 if lobes > 0 else 0.45))
-        hw *= _serration(s, n2, amp2, ph, 0.1, 0.97)
-        y = y_term + s * lt
-        out.append((max(hw, 0.0) if i < nt else 0.0, y, y, 0.0))
+        t_add = _teeth_add(s, tip_w, t_tip)
+        hw += t_add
+        y = y_start + s * tip_len
+        ya = y_start + s * tip_len               # 放射の起点は単調に
+        out.append((max(hw, 0.0) if i < nt else 0.0, y if i < nt else L, 0.0, ya, 0.0, 0.0))
     return out
 
 
@@ -347,19 +388,21 @@ def leaf_geometry(length, width_ratio, lobes, depth, slant, teeth, petiole,
                                 stipules, srng, detail, lobe_curve)
         anchor_cache = {}
         rays = []
-        for (x, y, ay, tilt) in outline:
+        for (x, y, ax, ay, az, tilt) in outline:
             x *= side
-            key = round(ay, 9)
+            ax *= side
+            key = (round(ax, 9), round(ay, 9))
             if key not in anchor_cache:
-                anchor_cache[key] = make_vert(0.0, ay, 0.0)
+                anchor_cache[key] = make_vert(ax, ay, az)
             a_idx = anchor_cache[key]
-            if abs(x) < 1e-9 and abs(y - ay) < 1e-9:
+            if abs(x - ax) < 1e-9 and abs(y - ay) < 1e-9:
                 rays.append([a_idx] * (cols + 1))
                 continue
             ray = [a_idx]
             for j in range(1, cols + 1):
                 f = j / cols
-                ray.append(make_vert(x * f, ay + (y - ay) * f, tilt * f ** 1.4))
+                ray.append(make_vert(ax + (x - ax) * f, ay + (y - ay) * f,
+                                     az + (tilt - az) * f))
             rays.append(ray)
 
         for i in range(len(rays) - 1):
@@ -1020,6 +1063,18 @@ class MESH_OT_yomogi_add(bpy.types.Operator):
             o.select_set(False)
         obj.select_set(True)
         context.view_layer.objects.active = obj
+
+        # ソリッド表示はマテリアル単色 (= 全部緑) になるので、頂点カラー表示に切り替える
+        screen = getattr(context, "screen", None)
+        if screen is not None:
+            for area in screen.areas:
+                if area.type == 'VIEW_3D':
+                    for space in area.spaces:
+                        if space.type == 'VIEW_3D':
+                            try:
+                                space.shading.color_type = 'VERTEX'
+                            except (AttributeError, TypeError):
+                                pass
 
         self.report({'INFO'}, "ヨモギ: %d 頂点 / %d 面" % (len(me.vertices), len(me.polygons)))
         return {'FINISHED'}
