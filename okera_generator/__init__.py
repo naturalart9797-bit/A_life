@@ -13,7 +13,7 @@
 bl_info = {
     "name": "Okera Generator (オケラ生成)",
     "author": "Claude",
-    "version": (3, 8, 1),
+    "version": (3, 9, 0),
     "blender": (3, 4, 0),
     "location": "View3D > Add > Mesh > オケラ / サイドバー(N) > オケラ",
     "description": "キク科の多年草オケラ (Atractylodes japonica) を手続き的に生成します",
@@ -405,49 +405,133 @@ def add_bract(bm, M, length, hs, rng, irr=1.0):
 
 def add_leaf(bm, M, size, n_lobes, p, rng, host_r=0.0):
     """
+    葉柄から葉身までを1枚の面で作り、茎に差し込む（ヨモギと同じ作り）。
     M: 葉の付け根の座標系 (x=外向き, z=上向き)。原点は茎の中心、host_r は茎の半径。
-    葉は平面のまま茎の中に差し込む（ヨモギと同じ作り）。葉柄も筒ではなく細い平らな帯。
-    n_lobes=1 なら単葉、3/5 なら葉柄の先で手のひら状に裂ける。
+    n_lobes=1 なら単葉、3/5 なら葉柄の先から手のひら状に深く裂ける（裂片は分かれず1枚の面）。
+
+    葉身は葉柄の先を中心にした極座標の格子で作る。角度 θ ごとの外形の半径 R(θ) は、
+    各裂片（楕円〜卵状楕円形、先が尖る）の輪郭から計算する。
     """
     compound = n_lobes > 1
     lp = size * (rng.uniform(0.30, 0.42) if compound else rng.uniform(0.06, 0.12)) + host_r
-    pw = size * 0.022                         # 葉柄（平らな帯）の半幅
+    pw = size * 0.022                         # 葉柄の半幅
     arch = 0.10                               # 葉柄のゆるい反り上がり
     dr = p.leaf_droop * 0.35
+    irr = p.leaf_irregularity
+    fold = 0.15
 
-    # 葉柄: 茎の中心から出る細い帯
-    # 葉身の付け根と重なる部分がちらつかないよう、帯はわずかに下にずらす
-    add_blade(bm, M @ Matrix.Translation(Vector((0.0, 0.0, -pw * 0.35))), lp, pw, MAT_LEAF,
-              peak=0.5, power=0.0, rows=8, cols=1, fold=0.3, droop=-arch, rng=rng)
-
-    # 葉柄の先の座標系（帯の向き z = arch*lp*s^2 の接線に合わせる）
-    end = M @ Vector((lp, 0.0, arch * lp))
-    d_end = M.to_3x3() @ Vector((1.0, 0.0, 2.0 * arch)).normalized()
-    M_end = frame_x(end, d_end, M.to_3x3() @ UP)
-
-    def blade(yaw, lift, back, length, width, peak):
-        Mb = (M_end @ Matrix.Translation(Vector((-back, 0.0, 0.0)))
-              @ Matrix.Rotation(yaw, 4, "Z") @ Matrix.Rotation(-lift, 4, "Y"))
-        add_blade(bm, Mb, length, width, MAT_LEAF, peak=peak, power=0.9,
-                  rows=30, cols=5, fold=0.25, droop=dr, acum=0.18,
-                  wave=0.04, wave_freq=rng.uniform(2.0, 3.0), wave_phase=rng.uniform(0, 6.3),
-                  curl=0.05, rng=rng, irregular=p.leaf_irregularity,
-                  cuneate=0.28, base_half=pw)
-
-    # 幅 W は半幅。オケラの葉は長さ:幅 ≒ 2〜2.5:1 の楕円〜卵状楕円形
+    # --- 裂片: (向き α, 長さ L, 半幅 W, 最大幅の位置)
+    lobes = []
     if compound:
-        blade(rng.uniform(-0.06, 0.06), 0.0, pw,
-              size * 0.75 * rng.uniform(0.9, 1.1), size * 0.15, 0.48)
-        pairs = (n_lobes - 1) // 2
-        for i in range(pairs):
+        lobes.append((rng.uniform(-0.06, 0.06), size * 0.75 * rng.uniform(0.9, 1.1), size * 0.15, 0.48))
+        for i in range((n_lobes - 1) // 2):
             for side in (-1.0, 1.0):
-                yaw = math.radians(55.0 + 32.0 * i + rng.uniform(-5, 5)) * side
                 k = 0.80 ** (i + 1)
-                blade(yaw, rng.uniform(0.04, 0.10), pw * (2.0 + 3.0 * i),
-                      size * 0.64 * k * rng.uniform(0.9, 1.08), size * 0.125 * k, 0.5)
+                lobes.append((math.radians(55.0 + 32.0 * i + rng.uniform(-5, 5)) * side,
+                              size * 0.64 * k * rng.uniform(0.9, 1.08), size * 0.125 * k, 0.5))
     else:
-        blade(rng.uniform(-0.06, 0.06), 0.0, pw,
-              size * 0.85 * rng.uniform(0.9, 1.1), size * 0.19, 0.42)
+        lobes.append((rng.uniform(-0.06, 0.06), size * 0.85 * rng.uniform(0.9, 1.1), size * 0.19, 0.42))
+
+    def half_width(s, W, peak):
+        g = min(1.0, s / 0.28)
+        g = g * g * (3.0 - 2.0 * g)
+        w = pw + (W * shape_width(s, peak, 0.9, 0.18) - pw) * g
+        return max(w, pw * (1.0 - s))
+
+    # 各裂片の (ρ, 角度方向の半幅 atan(h/ρ)) の表
+    NS = 160
+    tables = []
+    for alpha, L, W, peak in lobes:
+        rows = []
+        for i in range(1, NS + 1):
+            rho = L * i / NS
+            rows.append((rho, math.atan2(half_width(rho / L, W, peak), rho)))
+        tables.append(rows)
+
+    def lobe_radius(li, phi):
+        """裂片 li の輪郭の、向きからの角度 phi における半径（外側優先）。"""
+        phi = abs(phi)
+        for rho, ang in reversed(tables[li]):
+            if ang >= phi:
+                return rho
+        return 0.0
+
+    ph = [rng.uniform(0, 2 * math.pi) for _ in range(4)]
+
+    def outline(theta):
+        best, bi = pw, 0
+        for li, (alpha, L, W, peak) in enumerate(lobes):
+            r = lobe_radius(li, theta - alpha)
+            if r > best:
+                best, bi = r, li
+        best *= 1.0 + irr * (0.025 * math.sin(theta * 7.0 + ph[0]) + 0.015 * math.sin(theta * 13.0 + ph[1]))
+        return max(best, pw), bi
+
+    def nearest(theta):
+        return min(range(len(lobes)), key=lambda li: abs(theta - lobes[li][0]))
+
+    # 角度の範囲と分割（裂片の先端の角度は必ず含める）
+    th_max = max(abs(a) + tables[i][int(NS * 0.3)][1] for i, (a, *_r) in enumerate(lobes)) + 0.05
+    th_max = min(th_max, math.radians(170))
+    J = 140
+    thetas = sorted(set([-th_max + 2 * th_max * j / J for j in range(J + 1)] + [l[0] for l in lobes]))
+    K = 18
+
+    # 葉柄の先の座標系（葉柄の接線方向）
+    end = Vector((lp, 0.0, arch * lp))
+    tdir = Vector((1.0, 0.0, 2.0 * arch)).normalized()
+    Me = M @ frame_x(end, tdir, UP)
+
+    def blade_pt(theta, rho, li):
+        alpha, L, W, peak = lobes[li]
+        # 中肋からの横距離（なめらかな V 字）。最も近い裂片の中肋を基準にするので境目でも連続
+        lat = rho * math.sin(theta - alpha)
+        e = W * 0.25
+        z = fold * (math.sqrt(lat * lat + e * e) - e)
+        z -= dr * rho * rho / lmax
+        z += irr * 0.03 * W * (rho / lmax) ** 2 * math.sin(theta * 5.0 + ph[2])
+        return Me @ Vector((rho * math.cos(theta), rho * math.sin(theta), z))
+
+    lmax = max(l[1] for l in lobes)
+    outl = [outline(t) for t in thetas]
+    grid, uvs = [], []
+    for k in range(K + 1):
+        f = k / K
+        row, urow = [], []
+        for t, (R, li) in zip(thetas, outl):
+            rho = pw + (R - pw) * f
+            row.append(bm.verts.new(blade_pt(t, rho, nearest(t))))
+            urow.append((min(1.0, rho / lmax), 0.5 + 0.5 * math.sin(t - lobes[li][0])))
+        grid.append(row)
+        uvs.append(urow)
+    for k in range(K):
+        a, b = grid[k], grid[k + 1]
+        for j in range(len(thetas) - 1):
+            new_face(bm, (a[j], b[j], b[j + 1], a[j + 1]), MAT_LEAF,
+                     (uvs[k][j], uvs[k + 1][j], uvs[k + 1][j + 1], uvs[k][j + 1]))
+    # 中心の小さな扇形をふさぐ
+    new_face(bm, grid[0], MAT_LEAF, uvs[0])
+
+    # --- 葉柄: 茎の中心から、葉身の内側の弧の両端へ続く帯（頂点を共有して1枚につなぐ）
+    left_end, right_end = grid[0][0], grid[0][-1]
+    n = 8
+    prev = None
+    for i in range(n + 1):
+        f = i / n
+        if i == n:
+            row = (left_end, right_end)
+        else:
+            x = lp * f
+            z = arch * x * x / lp
+            yl = math.sin(thetas[0]) * pw
+            yr = math.sin(thetas[-1]) * pw
+            row = (bm.verts.new(M @ Vector((x, yl, z + fold * abs(yl)))),
+                   bm.verts.new(M @ Vector((x, yr, z + fold * abs(yr)))))
+        if prev is not None:
+            u0, u1 = (i - 1) / n * 0.1, i / n * 0.1
+            new_face(bm, (prev[0], row[0], row[1], prev[1]), MAT_LEAF,
+                     ((u0, 0.0), (u1, 0.0), (u1, 1.0), (u0, 1.0)))
+        prev = row
 
 
 def add_head(bm, M, p, rng, floret_mat, ped_r=0.001):
