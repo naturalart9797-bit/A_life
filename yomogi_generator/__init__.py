@@ -18,7 +18,7 @@ v1.1 での主な変更
 bl_info = {
     "name": "Yomogi Generator (ヨモギ生成)",
     "author": "A_life",
-    "version": (1, 5, 0),
+    "version": (1, 6, 0),
     "blender": (3, 6, 0),
     "location": "View3D > Add > Mesh > ヨモギ / サイドバー > ヨモギ",
     "description": "秋 (開花期) のヨモギ (Japanese mugwort) をプロシージャルに生成します",
@@ -42,7 +42,7 @@ GOLDEN_ANGLE = math.radians(137.5)
 WITHER = 0.25          # 下葉の枯れ具合 (メッシュ属性 yomogi_dry に書き込む)
 WORLD_Z = Vector((0.0, 0.0, 1.0))
 
-MAT_LEAF, MAT_STEM, MAT_FLOWER = 0, 1, 2   # 部位 (頂点カラーの塗り分けに使う)
+MAT_LEAF, MAT_STEM, MAT_FLOWER = 0, 1, 2   # 部位 (頭花だけ別マテリアル)
 
 
 # ---------------------------------------------------------------------------
@@ -50,60 +50,30 @@ MAT_LEAF, MAT_STEM, MAT_FLOWER = 0, 1, 2   # 部位 (頂点カラーの塗り分
 # ---------------------------------------------------------------------------
 
 class MeshBuilder:
-    """Collects verts / faces / per-vertex data and writes them to one mesh."""
+    """頂点・面・UV を集めて 1 つのメッシュにする.
 
-    ATTRS = ("yomogi_h", "yomogi_var", "yomogi_dry", "yomogi_age")
+    マテリアルスロット: 0 = 葉 (茎も同じ), 1 = 頭花.
+    """
 
-    DRY_COLOR = (0.30, 0.22, 0.10)
-
-    def __init__(self, colors=None, underside=(0.5, 0.55, 0.47)):
-        # colors: {MAT_LEAF: rgb, MAT_STEM: rgb, MAT_FLOWER: rgb}
-        self.colors = colors or {MAT_LEAF: (0.05, 0.11, 0.03), MAT_STEM: (0.17, 0.12, 0.08),
-                                 MAT_FLOWER: (0.32, 0.22, 0.12)}
-        self.underside = underside
+    def __init__(self):
         self.verts = []
         self.faces = []
+        self.face_slot = []
         self.uv = []
-        self.col = []       # 頂点カラー (部位ごとの色をここに焼き込む → マテリアルは 1 つ)
-        # yomogi_h:   0 = 根元, 1 = 先端 (茎の色グラデーション)
-        # yomogi_var: 葉ごとの乱数 (色ゆらぎ)
-        # yomogi_dry: 枯れ具合
-        # yomogi_age: 1 = 若い葉 (白っぽい綿毛)
-        self.attrs = {k: [] for k in self.ATTRS}
 
-    def add(self, verts, faces, mat, uvs, h, var=0.0, dry=0.0, age=0.0):
+    def add(self, verts, faces, mat, uvs, h=0.0, var=0.0, dry=0.0, age=0.0):
         off = len(self.verts)
-        n = len(verts)
         self.verts.extend((v[0], v[1], v[2]) for v in verts)
         self.uv.extend(uvs)
-        if isinstance(h, (int, float)):
-            self.attrs["yomogi_h"].extend([float(h)] * n)
-        else:
-            self.attrs["yomogi_h"].extend(h)
-        self.attrs["yomogi_var"].extend([float(var)] * n)
-        self.attrs["yomogi_dry"].extend([float(dry)] * n)
-        self.attrs["yomogi_age"].extend([float(age)] * n)
-        base = self.colors[mat]
-        if mat == MAT_LEAF:
-            # 葉ごとの色ゆらぎ → 若い葉は白っぽく → 下葉は枯れ色
-            c = _lerp3(base, (base[0] * 0.8 + 0.025, base[1] * 0.9 + 0.02, base[2] * 0.55), var)
-            c = _lerp3(c, self.underside, age * 0.4)
-            c = _lerp3(c, self.DRY_COLOR, dry)
-            self.col.extend([(c[0], c[1], c[2], 1.0)] * n)
-        elif mat == MAT_STEM:
-            hs = [float(h)] * n if isinstance(h, (int, float)) else h
-            for hv in hs:                       # 根元ほど少し暗く赤紫がかる
-                k = 0.7 + 0.3 * hv
-                self.col.append((base[0] * (k + 0.1 * (1 - hv)), base[1] * k, base[2] * k, 1.0))
-        else:
-            self.col.extend([(base[0], base[1], base[2], 1.0)] * n)
+        slot = 1 if mat == MAT_FLOWER else 0
         for f in faces:
             self.faces.append(tuple(i + off for i in f))
+            self.face_slot.append(slot)
 
     def to_mesh(self, name):
         me = bpy.data.meshes.new(name)
         me.from_pydata(self.verts, [], self.faces)
-
+        me.polygons.foreach_set("material_index", self.face_slot)
         me.polygons.foreach_set("use_smooth", [True] * len(self.faces))
 
         uv_layer = me.uv_layers.new(name="UVMap")
@@ -115,24 +85,8 @@ class MeshBuilder:
             flat.extend(uv[vi])
         uv_layer.data.foreach_set("uv", flat)
 
-        for aname, data in self.attrs.items():
-            a = me.attributes.new(aname, 'FLOAT', 'POINT')
-            a.data.foreach_set("value", data)
-
-        ca = me.color_attributes.new("Col", 'FLOAT_COLOR', 'POINT')
-        ca.data.foreach_set("color", [c for rgba in self.col for c in rgba])
-        try:
-            me.color_attributes.active_color = ca
-            me.color_attributes.render_color_index = me.color_attributes.active_color_index
-        except (AttributeError, TypeError):
-            pass
-
         me.update()
         return me
-
-
-def _lerp3(a, b, t):
-    return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t)
 
 
 # ---------------------------------------------------------------------------
@@ -594,9 +548,7 @@ def grow_path(start, direction, length, nseg, rng, rise=0.0, droop=0.0, wander=0
 
 def build_yomogi(p):
     rng = random.Random(p.seed)
-    b = MeshBuilder(colors={MAT_LEAF: tuple(p.leaf_color), MAT_STEM: tuple(p.stem_color),
-                            MAT_FLOWER: tuple(p.flower_color)},
-                    underside=tuple(p.underside_color))
+    b = MeshBuilder()
     size_mul = 0.92
     flowering = p.flower_density > 0.0
     curvy = p.curviness
@@ -884,30 +836,6 @@ def _set_input(node, names, value):
     return None
 
 
-def _socket(sockets, identifier):
-    for s in sockets:
-        if s.identifier == identifier:
-            return s
-    return None
-
-
-def _link_or_set(nt, sock, val):
-    if isinstance(val, bpy.types.NodeSocket):
-        nt.links.new(val, sock)
-    else:
-        sock.default_value = val
-
-
-def _mix_color(nt, a, b, fac, loc):
-    m = nt.nodes.new("ShaderNodeMix")
-    m.data_type = 'RGBA'
-    m.location = loc
-    _link_or_set(nt, _socket(m.inputs, "Factor_Float"), fac)
-    _link_or_set(nt, _socket(m.inputs, "A_Color"), a)
-    _link_or_set(nt, _socket(m.inputs, "B_Color"), b)
-    return _socket(m.outputs, "Result_Color")
-
-
 def _new_material(name):
     mat = bpy.data.materials.get(name) or bpy.data.materials.new(name)
     try:
@@ -919,30 +847,25 @@ def _new_material(name):
     return mat, nt
 
 
-def make_material(p):
-    """マテリアルは 1 つだけ.
-
-    頂点カラー "Col" (葉・茎・頭花の色を焼き込み済み) → 裏面だけ白っぽい綿毛色 → Principled BSDF
-    """
-    mat, nt = _new_material("Yomogi")
-    attr = nt.nodes.new("ShaderNodeAttribute")
-    attr.attribute_name = "Col"
-    attr.location = (-550, 100)
-    geo = nt.nodes.new("ShaderNodeNewGeometry")
-    geo.location = (-550, -150)
-    col = _mix_color(nt, attr.outputs["Color"], tuple(p.underside_color) + (1.0,),
-                     geo.outputs["Backfacing"], (-250, 0))
+def _simple_material(name, color, roughness):
+    """Principled BSDF だけのマテリアル. 色は Base Color を変えるだけ."""
+    mat, nt = _new_material(name)
     bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
-    nt.links.new(col, bsdf.inputs["Base Color"])
-    _set_input(bsdf, ["Roughness"], 0.6)
-    _set_input(bsdf, ["Sheen Weight", "Sheen"], 0.5)      # 綿毛のつや
+    bsdf.inputs["Base Color"].default_value = tuple(color) + (1.0,)
+    _set_input(bsdf, ["Roughness"], roughness)
     out = nt.nodes.new("ShaderNodeOutputMaterial")
     out.location = (350, 0)
     nt.links.new(bsdf.outputs[0], out.inputs["Surface"])
-    mat.diffuse_color = tuple(p.leaf_color) + (1.0,)
+    mat.diffuse_color = tuple(color) + (1.0,)     # ソリッド表示の色
     if hasattr(mat, "use_backface_culling"):
         mat.use_backface_culling = False
     return mat
+
+
+def make_materials(p):
+    """葉 (茎も共通) と頭花の 2 つ."""
+    return (_simple_material("Yomogi_Leaf", p.leaf_color, 0.6),
+            _simple_material("Yomogi_Flower", p.flower_color, 0.8))
 
 
 # ---------------------------------------------------------------------------
@@ -1003,13 +926,9 @@ class MESH_OT_yomogi_add(bpy.types.Operator):
 
     # 品質・色
     detail: FloatProperty(name="ディテール", default=1.0, min=0.3, max=3.0)
-    leaf_color: FloatVectorProperty(name="葉 (表)", subtype='COLOR', size=3,
-                                    default=(0.045, 0.11, 0.028), min=0.0, max=1.0)
-    underside_color: FloatVectorProperty(name="葉 (裏・綿毛)", subtype='COLOR', size=3,
-                                         default=(0.50, 0.55, 0.47), min=0.0, max=1.0)
-    stem_color: FloatVectorProperty(name="茎", subtype='COLOR', size=3,
-                                    default=(0.17, 0.12, 0.08), min=0.0, max=1.0)
-    flower_color: FloatVectorProperty(name="頭花", subtype='COLOR', size=3,
+    leaf_color: FloatVectorProperty(name="葉の色", subtype='COLOR', size=3,
+                                    default=(0.06, 0.13, 0.035), min=0.0, max=1.0)
+    flower_color: FloatVectorProperty(name="花の色", subtype='COLOR', size=3,
                                       default=(0.32, 0.22, 0.12), min=0.0, max=1.0)
 
     def draw(self, context):
@@ -1048,13 +967,14 @@ class MESH_OT_yomogi_add(bpy.types.Operator):
 
         box = col.box()
         box.label(text="色", icon='COLOR')
-        for n in ("leaf_color", "underside_color", "stem_color", "flower_color"):
+        for n in ("leaf_color", "flower_color"):
             box.prop(self, n)
 
     def execute(self, context):
         builder = build_yomogi(self)
         me = builder.to_mesh("Yomogi")
-        me.materials.append(make_material(self))
+        for mat in make_materials(self):
+            me.materials.append(mat)
 
         obj = bpy.data.objects.new("Yomogi", me)
         obj.location = context.scene.cursor.location.copy()
@@ -1063,18 +983,6 @@ class MESH_OT_yomogi_add(bpy.types.Operator):
             o.select_set(False)
         obj.select_set(True)
         context.view_layer.objects.active = obj
-
-        # ソリッド表示はマテリアル単色 (= 全部緑) になるので、頂点カラー表示に切り替える
-        screen = getattr(context, "screen", None)
-        if screen is not None:
-            for area in screen.areas:
-                if area.type == 'VIEW_3D':
-                    for space in area.spaces:
-                        if space.type == 'VIEW_3D':
-                            try:
-                                space.shading.color_type = 'VERTEX'
-                            except (AttributeError, TypeError):
-                                pass
 
         self.report({'INFO'}, "ヨモギ: %d 頂点 / %d 面" % (len(me.vertices), len(me.polygons)))
         return {'FINISHED'}
