@@ -18,7 +18,7 @@ v1.1 での主な変更
 bl_info = {
     "name": "Yomogi Generator (ヨモギ生成)",
     "author": "A_life",
-    "version": (1, 2, 0),
+    "version": (1, 3, 0),
     "blender": (3, 6, 0),
     "location": "View3D > Add > Mesh > ヨモギ / サイドバー > ヨモギ",
     "description": "秋 (開花期) のヨモギ (Japanese mugwort) をプロシージャルに生成します",
@@ -39,6 +39,7 @@ from mathutils import Matrix, Vector
 
 TAU = math.tau
 GOLDEN_ANGLE = math.radians(137.5)
+WITHER = 0.25          # 下葉の枯れ具合 (メッシュ属性 yomogi_dry に書き込む)
 WORLD_Z = Vector((0.0, 0.0, 1.0))
 
 MAT_LEAF, MAT_STEM, MAT_FLOWER = 0, 1, 2
@@ -614,7 +615,7 @@ def build_yomogi(p):
             width_k = p.leaf_width * (1.0 - 0.45 * s ** 1.4)
             if lobes_k == 0:
                 width_k *= 0.45
-            dry = p.wither * max(0.0, 1.0 - s / 0.3) * srng.uniform(0.5, 1.0)
+            dry = WITHER * max(0.0, 1.0 - s / 0.3) * srng.uniform(0.5, 1.0)
 
             lrng = random.Random(srng.random())
             add_leaf(b, origin, d, srng.uniform(-0.25, 0.25),
@@ -682,7 +683,7 @@ def build_yomogi(p):
                 elev = math.radians(crng.uniform(25, 45))
                 bend = elev * crng.uniform(1.2, 1.8)
                 size = p.leaf_length * size_mul * crng.uniform(0.95, 1.3)
-                dry = p.wither * crng.uniform(0.7, 1.0)
+                dry = WITHER * crng.uniform(0.7, 1.0)
                 lrng = random.Random(crng.random())
                 params = leaf_params(size, p.lobes, p.lobe_depth, p.leaf_width,
                                      bend, lrng, petiole=0.28)
@@ -832,16 +833,6 @@ def _mix_color(nt, a, b, fac, loc):
     return _socket(m.outputs, "Result_Color")
 
 
-def _math(nt, op, a, b, loc, clamp=False):
-    n = nt.nodes.new("ShaderNodeMath")
-    n.operation = op
-    n.location = loc
-    n.use_clamp = clamp
-    _link_or_set(nt, n.inputs[0], a)
-    _link_or_set(nt, n.inputs[1], b)
-    return n.outputs[0]
-
-
 def _new_material(name):
     mat = bpy.data.materials.get(name) or bpy.data.materials.new(name)
     try:
@@ -853,108 +844,36 @@ def _new_material(name):
     return mat, nt
 
 
-def _attr(nt, name, loc):
-    n = nt.nodes.new("ShaderNodeAttribute")
-    n.attribute_name = name
-    n.location = loc
-    return n.outputs["Fac"]
-
-
 def make_leaf_material(p):
+    """葉: 表は緑、裏 (綿毛) は白っぽい緑. ノードは 4 つだけ."""
     mat, nt = _new_material("Yomogi_Leaf")
-    out = nt.nodes.new("ShaderNodeOutputMaterial")
-    out.location = (1300, 0)
     geo = nt.nodes.new("ShaderNodeNewGeometry")
-    geo.location = (-900, -500)
-
-    top = tuple(p.leaf_color) + (1.0,)
-    top_alt = (top[0] * 0.8 + 0.025, top[1] * 0.9 + 0.02, top[2] * 0.55, 1.0)
-    under = tuple(p.underside_color) + (1.0,)
-    dry_col = (0.30, 0.22, 0.10, 1.0)
-
-    var = _attr(nt, "yomogi_var", (-1200, 300))
-    dry = _attr(nt, "yomogi_dry", (-1200, 100))
-    age = _attr(nt, "yomogi_age", (-1200, -100))
-
-    # 表: 葉ごとの色ゆらぎ → 若い葉は綿毛で白っぽく → 枯れ
-    c = _mix_color(nt, top, top_alt, var, (-800, 300))
-    age_f = _math(nt, 'MULTIPLY', age, 0.45, (-800, 0))
-    c = _mix_color(nt, c, under, age_f, (-550, 300))
-    c = _mix_color(nt, c, dry_col, dry, (-300, 300))
-    u = _mix_color(nt, under, (0.42, 0.38, 0.30, 1.0), dry, (-300, -50))
-
-    # バンプ: 中肋の溝 (UV.x = 0.5) + 細かな皺
-    uvn = nt.nodes.new("ShaderNodeUVMap")
-    uvn.location = (-1200, -350)
-    sep = nt.nodes.new("ShaderNodeSeparateXYZ")
-    sep.location = (-1000, -350)
-    nt.links.new(uvn.outputs["UV"], sep.inputs[0])
-    d = _math(nt, 'SUBTRACT', sep.outputs[0], 0.5, (-800, -350))
-    d = _math(nt, 'ABSOLUTE', d, 0.0, (-650, -350))
-    groove = _math(nt, 'MULTIPLY', d, 45.0, (-500, -350), clamp=True)
-    noise = nt.nodes.new("ShaderNodeTexNoise")
-    noise.location = (-800, -600)
-    nt.links.new(uvn.outputs["UV"], noise.inputs["Vector"])
-    _set_input(noise, ["Scale"], 28.0)
-    _set_input(noise, ["Detail"], 4.0)
-    hgt = _math(nt, 'ADD', groove, _math(nt, 'MULTIPLY', noise.outputs["Fac"], 0.35,
-                                         (-500, -600)), (-300, -450))
-    bump = nt.nodes.new("ShaderNodeBump")
-    bump.location = (-100, -450)
-    _set_input(bump, ["Strength"], 0.25)
-    _set_input(bump, ["Distance"], 0.0005)
-    nt.links.new(hgt, bump.inputs["Height"])
-
-    def bsdf(color, rough, sheen, loc):
-        n = nt.nodes.new("ShaderNodeBsdfPrincipled")
-        n.location = loc
-        nt.links.new(color, n.inputs["Base Color"])
-        _set_input(n, ["Roughness"], rough)
-        _set_input(n, ["Sheen Weight", "Sheen"], sheen)
-        _set_input(n, ["Sheen Roughness"], 0.5)
-        _set_input(n, ["Specular IOR Level", "Specular"], 0.35)
-        nt.links.new(bump.outputs["Normal"], n.inputs["Normal"])
-        return n
-
-    b_top = bsdf(c, 0.5, 0.35, (150, 300))
-    b_back = bsdf(u, 0.9, 1.0, (150, -150))
-    surf = nt.nodes.new("ShaderNodeMixShader")
-    surf.location = (500, 100)
-    nt.links.new(geo.outputs["Backfacing"], surf.inputs[0])
-    nt.links.new(b_top.outputs[0], surf.inputs[1])
-    nt.links.new(b_back.outputs[0], surf.inputs[2])
-
-    trans = nt.nodes.new("ShaderNodeBsdfTranslucent")
-    trans.location = (500, -200)
-    nt.links.new(c, trans.inputs["Color"])
-    mix = nt.nodes.new("ShaderNodeMixShader")
-    mix.location = (900, 0)
-    mix.inputs[0].default_value = 0.12
-    nt.links.new(surf.outputs[0], mix.inputs[1])
-    nt.links.new(trans.outputs[0], mix.inputs[2])
-    nt.links.new(mix.outputs[0], out.inputs["Surface"])
-
-    mat.diffuse_color = top
+    geo.location = (-500, 0)
+    col = _mix_color(nt, tuple(p.leaf_color) + (1.0,), tuple(p.underside_color) + (1.0,),
+                     geo.outputs["Backfacing"], (-250, 0))
+    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    nt.links.new(col, bsdf.inputs["Base Color"])
+    _set_input(bsdf, ["Roughness"], 0.6)
+    _set_input(bsdf, ["Sheen Weight", "Sheen"], 0.5)      # 綿毛のつや
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    out.location = (350, 0)
+    nt.links.new(bsdf.outputs[0], out.inputs["Surface"])
+    mat.diffuse_color = tuple(p.leaf_color) + (1.0,)
     if hasattr(mat, "use_backface_culling"):
         mat.use_backface_culling = False
     return mat
 
 
 def make_stem_material(p):
+    """茎: 単色."""
     mat, nt = _new_material("Yomogi_Stem")
-    out = nt.nodes.new("ShaderNodeOutputMaterial")
-    out.location = (600, 0)
     bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
-    bsdf.location = (250, 0)
-    h = _attr(nt, "yomogi_h", (-600, 0))
-    pw = _math(nt, 'POWER', h, 0.6, (-350, 0))
-    col = _mix_color(nt, tuple(p.stem_base_color) + (1.0,),
-                     tuple(p.stem_top_color) + (1.0,), pw, (-100, 0))
-    nt.links.new(col, bsdf.inputs["Base Color"])
-    _set_input(bsdf, ["Roughness"], 0.55)
-    _set_input(bsdf, ["Sheen Weight", "Sheen"], 0.6)
+    bsdf.inputs["Base Color"].default_value = tuple(p.stem_color) + (1.0,)
+    _set_input(bsdf, ["Roughness"], 0.6)
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    out.location = (350, 0)
     nt.links.new(bsdf.outputs[0], out.inputs["Surface"])
-    mat.diffuse_color = tuple(p.stem_top_color) + (1.0,)
+    mat.diffuse_color = tuple(p.stem_color) + (1.0,)
     return mat
 
 
@@ -1019,8 +938,6 @@ class MESH_OT_yomogi_add(bpy.types.Operator):
     curl: FloatProperty(name="縁の反り", default=-0.1, min=-1.0, max=1.0)
     wrinkle: FloatProperty(name="皺・うねり", default=0.6, min=0.0, max=2.0)
     droop: FloatProperty(name="下葉の垂れ", default=0.35, min=0.0, max=1.5)
-    wither: FloatProperty(name="下葉の枯れ", default=0.25, min=0.0, max=1.0,
-                          subtype='FACTOR')
 
     # 花
     flower_start: FloatProperty(name="花序の開始位置", default=0.55, min=0.1, max=0.95,
@@ -1035,10 +952,8 @@ class MESH_OT_yomogi_add(bpy.types.Operator):
                                     default=(0.045, 0.11, 0.028), min=0.0, max=1.0)
     underside_color: FloatVectorProperty(name="葉 (裏・綿毛)", subtype='COLOR', size=3,
                                          default=(0.50, 0.55, 0.47), min=0.0, max=1.0)
-    stem_base_color: FloatVectorProperty(name="茎 (根元)", subtype='COLOR', size=3,
-                                         default=(0.14, 0.045, 0.05), min=0.0, max=1.0)
-    stem_top_color: FloatVectorProperty(name="茎 (先端)", subtype='COLOR', size=3,
-                                        default=(0.16, 0.22, 0.11), min=0.0, max=1.0)
+    stem_color: FloatVectorProperty(name="茎", subtype='COLOR', size=3,
+                                    default=(0.17, 0.12, 0.08), min=0.0, max=1.0)
     flower_color: FloatVectorProperty(name="頭花", subtype='COLOR', size=3,
                                       default=(0.32, 0.22, 0.12), min=0.0, max=1.0)
 
@@ -1062,8 +977,7 @@ class MESH_OT_yomogi_add(bpy.types.Operator):
 
         box = col.box()
         box.label(text="葉の付き方", icon='OUTLINER_DATA_LIGHTPROBE')
-        for n in ("leaves_per_stem", "rosette_leaves", "branching", "axillary",
-                  "droop", "wither"):
+        for n in ("leaves_per_stem", "rosette_leaves", "branching", "axillary", "droop"):
             box.prop(self, n)
 
         box = col.box()
@@ -1079,8 +993,7 @@ class MESH_OT_yomogi_add(bpy.types.Operator):
 
         box = col.box()
         box.label(text="色", icon='COLOR')
-        for n in ("leaf_color", "underside_color", "stem_base_color",
-                  "stem_top_color", "flower_color"):
+        for n in ("leaf_color", "underside_color", "stem_color", "flower_color"):
             box.prop(self, n)
 
     def execute(self, context):
