@@ -2,15 +2,15 @@
 """White Clover (Trifolium repens / シロツメクサ) procedural generator for Blender.
 
 Geometry is produced by the pure-Python ``build_clover`` function (no bpy
-needed), and turned into a single mesh object with two plain materials
-(Principled BSDF only): "Clover_Leaf" (leaves and stems) and "Clover_Flower".
-Their colours are set from the operator's 葉の色 / 花の色 colour pickers.
+needed), and turned into a single mesh object.  Faces are sorted into
+plain Principled BSDF materials (leaf, leaf mark, stem, petal, petal base,
+calyx, withered floret) whose colours are chosen in the operator panel.
 """
 
 bl_info = {
     "name": "White Clover Generator (シロツメクサ)",
     "author": "A_life",
-    "version": (1, 4, 0),
+    "version": (1, 5, 0),
     "blender": (3, 0, 0),
     "location": "View3D > Sidebar (N) > Clover  /  Add > Mesh > シロツメクサ",
     "description": "シロツメクサ（白詰草）を手続き的に生成します",
@@ -114,6 +114,33 @@ def smoothstep(e0, e1, x):
 
 UP = (0.0, 0.0, 1.0)
 
+
+def curved_path(rng, start, lean, length, steps, elev0, elev1, wobble, sag,
+                rise=0.6):
+    """Organic stem centre line.
+
+    Starts low (elevation ``elev0``), bends up towards ``elev1`` (radians),
+    wanders sideways with low-frequency noise (``wobble``) and sags back
+    near the top (``sag``) under the weight of the leaf / flower."""
+    heading = math.atan2(lean[1], lean[0])
+    f1, f2 = rng.uniform(0.5, 1.1), rng.uniform(1.6, 2.6)
+    ph1, ph2 = rng.uniform(0, 2 * math.pi), rng.uniform(0, 2 * math.pi)
+    e_ph = rng.uniform(0, 2 * math.pi)
+    seg = length / steps
+    pts = [start]
+    pos = start
+    for i in range(steps):
+        t = (i + 0.5) / steps
+        elev = elev0 + (elev1 - elev0) * smoothstep(0.0, rise, t) - sag * t * t
+        elev += wobble * 0.35 * math.sin(2 * math.pi * f1 * t + e_ph)
+        hd = heading + wobble * (math.sin(2 * math.pi * f1 * t + ph1)
+                                 + 0.5 * math.sin(2 * math.pi * f2 * t + ph2))
+        ce = math.cos(elev)
+        d = (ce * math.cos(hd), ce * math.sin(hd), math.sin(elev))
+        pos = v_add(pos, v_mul(d, seg))
+        pts.append(pos)
+    return pts
+
 MAT_LEAF, MAT_STEM, MAT_FLOWER = 0, 1, 2
 ATTR_NAMES = ("clover_mask", "part_t", "age", "variation")
 
@@ -128,6 +155,7 @@ class MeshBuilder:
         self.uvs = []
         self.faces = []
         self.mats = []
+        self.tags = []
         self.attrs = {name: [] for name in ATTR_NAMES}
 
     def vert(self, co, uv=(0.0, 0.0), **attrs):
@@ -137,9 +165,10 @@ class MeshBuilder:
             self.attrs[name].append(float(attrs.get(name, 0.0)))
         return len(self.verts) - 1
 
-    def face(self, idx, mat):
+    def face(self, idx, mat, tag=None):
         self.faces.append(tuple(idx))
         self.mats.append(mat)
+        self.tags.append(tag)
 
     # -- tube along a poly-line with parallel-transport frames ---------------
     def tube(self, pts, radii, segments, mat, cap_end=True, age=0.0,
@@ -247,48 +276,67 @@ def add_leaflet(mb, origin, frame, length, p, fold, curl, mark, variation):
         z = fold * abs(x) - curl * (y * y) / length
         return (x, y, z)
 
-    def chevron(x, y):
-        # pale V-shaped band, apex towards the base of the leaflet
-        xn = abs(x) / length
-        yn = y / length
-        centre = 0.30 + 0.75 * xn
-        band = math.exp(-((yn - centre) / 0.075) ** 2)
-        return band * mark
+    # The pale V-shaped mark ("chevron", apex towards the base) is built
+    # into the topology: for every angle two rings sit exactly on the
+    # inner and outer edge of the mark, so it has clean, smooth edges.
+    half = 0.06
+    n_in = max(2, r_res // 2)
+    n_out = max(2, r_res - n_in)
+
+    def ring_fs(theta):
+        r = length * leaflet_outline(theta, p)
+        denom = math.cos(theta) - 0.75 * width * abs(math.sin(theta))
+        valid = denom > 0.05 and r > 1e-9
+        if valid:
+            fc = 0.30 * length / (r * denom)
+            d = half * length / (r * denom)
+            valid = fc + d <= 0.86
+        else:
+            fc, d = 0.8, 0.1
+        fc = min(0.8, max(0.2, fc))
+        d = min(0.12, max(0.03, d))
+        f_in, f_out = max(0.1, fc - d), min(0.95, fc + d)
+        fs = [f_in * j / n_in for j in range(1, n_in + 1)]
+        fs += [f_out + (1.0 - f_out) * j / n_out for j in range(0, n_out + 1)]
+        return fs, valid
 
     base = mb.vert(origin, (0.5, 0.0), variation=variation)
-    rings = []
-    for j in range(1, r_res + 1):
-        f = j / r_res
-        ring = []
-        for k in range(a_res):
-            theta = -theta_max + 2.0 * theta_max * k / (a_res - 1)
+    columns = []
+    valid_cols = []
+    for k in range(a_res):
+        theta = -theta_max + 2.0 * theta_max * k / (a_res - 1)
+        fs, valid = ring_fs(theta)
+        col = []
+        for f in fs:
             lp = local_point(theta, f)
-            # chevron fades out towards the margin
-            m = chevron(lp[0], lp[1]) * (1.0 - smoothstep(0.82, 1.0, f))
             uv = (0.5 + lp[0] / (2.0 * length), lp[1] / length)
-            ring.append(mb.vert(frame_apply(frame, origin, lp), uv,
-                                clover_mask=m, part_t=f, variation=variation))
-        rings.append(ring)
+            col.append(mb.vert(frame_apply(frame, origin, lp), uv,
+                               part_t=f, variation=variation))
+        columns.append(col)
+        valid_cols.append(valid)
 
-    first = rings[0]
+    n_rings = len(columns[0])
     for k in range(a_res - 1):
-        mb.face((base, first[k + 1], first[k]), MAT_LEAF)
-    for j in range(r_res - 1):
-        r0, r1 = rings[j], rings[j + 1]
+        mb.face((base, columns[k + 1][0], columns[k][0]), MAT_LEAF)
+    for j in range(n_rings - 1):
         for k in range(a_res - 1):
-            mb.face((r0[k], r0[k + 1], r1[k + 1], r1[k]), MAT_LEAF)
+            c0, c1 = columns[k], columns[k + 1]
+            is_mark = (mark > 0.2 and j == n_in - 1
+                       and valid_cols[k] and valid_cols[k + 1])
+            mb.face((c0[j], c1[j], c1[j + 1], c0[j + 1]), MAT_LEAF,
+                    "mark" if is_mark else None)
 
 
 def add_leaf(mb, rng, p, start, lean, petiole_len, leaflet_len, mark, young=0.0):
     """Petiole + trifoliate (sometimes four / five) leaf blade."""
     lean = v_norm((lean[0], lean[1], 0.0))
-    p0 = start
-    p1 = v_add(p0, v_add(v_mul(UP, petiole_len * 0.55), v_mul(lean, petiole_len * 0.22)))
-    p2 = v_add(p0, v_add(v_mul(UP, petiole_len * 0.88), v_mul(lean, petiole_len * 0.42)))
-    p2 = v_add(p2, (rng.uniform(-1, 1) * petiole_len * 0.05,
-                    rng.uniform(-1, 1) * petiole_len * 0.05, 0.0))
-    steps = 8
-    pts = [bezier2(p0, p1, p2, i / steps) for i in range(steps + 1)]
+    k = p["stem_curve"]
+    steps = 14
+    pts = curved_path(rng, start, lean, petiole_len, steps,
+                      elev0=math.radians(rng.uniform(15.0, 45.0)),
+                      elev1=math.radians(rng.uniform(68.0, 86.0)),
+                      wobble=0.22 * k * rng.uniform(0.5, 1.3),
+                      sag=0.35 * k * rng.uniform(0.3, 1.2))
     r0 = p["petiole_radius"]
     radii = [r0 * (1.0 - 0.35 * i / steps) for i in range(steps + 1)]
     variation = rng.random()
@@ -333,11 +381,13 @@ def add_leaf(mb, rng, p, start, lean, petiole_len, leaflet_len, mark, young=0.0)
 def add_flower(mb, rng, p, start, lean, peduncle_len, wilt):
     """Peduncle + globular flower head made of many small florets."""
     lean = v_norm((lean[0], lean[1], 0.0))
-    p0 = start
-    p1 = v_add(p0, v_add(v_mul(UP, peduncle_len * 0.5), v_mul(lean, peduncle_len * 0.18)))
-    p2 = v_add(p0, v_add(v_mul(UP, peduncle_len * 0.95), v_mul(lean, peduncle_len * 0.15)))
-    steps = 10
-    pts = [bezier2(p0, p1, p2, i / steps) for i in range(steps + 1)]
+    k = p["stem_curve"]
+    steps = 16
+    pts = curved_path(rng, start, lean, peduncle_len, steps,
+                      elev0=math.radians(rng.uniform(30.0, 55.0)),
+                      elev1=math.radians(rng.uniform(76.0, 89.0)),
+                      wobble=0.15 * k * rng.uniform(0.5, 1.3),
+                      sag=0.2 * k * rng.uniform(0.2, 1.0), rise=0.45)
     r0 = p["peduncle_radius"]
     radii = [r0 * (1.0 - 0.25 * i / steps) for i in range(steps + 1)]
     variation = rng.random()
@@ -462,15 +512,24 @@ def add_plant(mb, rng, p, origin):
         pos = crown
         pts = [pos]
         node_info = []
-        sub = 3
+        sub = 5
+        turn = 0.0
+        arch_ph = rng.uniform(0, 2 * math.pi)
+        dist = 0.0
         for k in range(nodes):
-            heading += rng.uniform(-1, 1) * p["stolon_wander"]
+            # curvature changes smoothly from node to node
+            turn = 0.6 * turn + rng.uniform(-1, 1) * p["stolon_wander"] * p["stem_curve"]
             step = spacing * rng.uniform(0.8, 1.2)
-            direction = (math.cos(heading), math.sin(heading), 0.0)
             for j in range(1, sub + 1):
-                q = v_add(pos, v_mul(direction, step * j / sub))
-                lift = p["stolon_radius"] * 0.8 * math.sin(math.pi * j / sub) * rng.uniform(0.0, 1.0)
-                pts.append((q[0], q[1], p["stolon_radius"] + lift))
+                heading += turn / sub
+                direction = (math.cos(heading), math.sin(heading), 0.0)
+                q = v_add(pos, v_mul(direction, step / sub))
+                dist += step / sub
+                # gently arches between rooting nodes and follows the ground
+                lift = p["stolon_radius"] * (1.2 * math.sin(math.pi * j / sub) ** 2
+                                             + 0.8 * math.sin(dist * 40.0 + arch_ph) ** 2)
+                pts.append((q[0], q[1], p["stolon_radius"] + lift * p["stem_curve"]))
+                pos = q
             pos = pts[-1]
             node_info.append((pos, direction, k))
         radii = []
@@ -529,6 +588,7 @@ DEFAULTS = {
     "wilt": 0.3,
     "leaf_resolution": 2,
     "stem_segments": 6,
+    "stem_curve": 1.0,
 }
 
 LENGTH_KEYS = ("patch_radius", "stolon_length", "node_spacing", "stolon_radius",
@@ -545,7 +605,7 @@ def build_clover(params=None):
         p[key] = p[key] * p["scale"]
     res = max(0, int(p["leaf_resolution"]))
     p["leaf_ang_res"] = 9 + 4 * res
-    p["leaf_rad_res"] = 3 + res
+    p["leaf_rad_res"] = 4 + 2 * res
 
     rng = random.Random(p["seed"])
     mb = MeshBuilder()
@@ -571,8 +631,85 @@ def build_clover(params=None):
 # Blender side: materials, mesh object, operator, UI
 # ---------------------------------------------------------------------------
 
-LEAF_COLOR = (0.05, 0.16, 0.03)      # linear RGB defaults
-FLOWER_COLOR = (0.85, 0.85, 0.8)
+# --- colours / material slots ----------------------------------------------
+# Every part gets its own plain Principled BSDF material whose colour comes
+# from the operator panel.  Faces are sorted into slots by what they are
+# (leaf, white leaf mark, stem, petal, petal base, calyx, withered floret),
+# so no colour attributes or textures are needed.
+
+COLOR_DEFAULTS = {            # linear RGB
+    "leaf_color": (0.045, 0.15, 0.028),
+    "mark_color": (0.24, 0.36, 0.19),
+    "stem_color": (0.13, 0.22, 0.06),
+    "flower_color": (0.86, 0.86, 0.8),
+    "flower_base_color": (0.8, 0.6, 0.6),
+    "calyx_color": (0.2, 0.3, 0.09),
+    "withered_color": (0.33, 0.2, 0.09),
+}
+
+LEAF_VARIANTS = 2
+# (material name, colour key, roughness, variant index or None)
+SLOTS = (
+    [("Clover_Leaf_%s" % "AB"[i], "leaf_color", 0.45, i) for i in range(LEAF_VARIANTS)]
+    + [("Clover_LeafMark", "mark_color", 0.45, None),
+       ("Clover_Stem", "stem_color", 0.5, None),
+       ("Clover_Flower", "flower_color", 0.6, None),
+       ("Clover_FlowerBase", "flower_base_color", 0.6, None),
+       ("Clover_Calyx", "calyx_color", 0.55, None),
+       ("Clover_Withered", "withered_color", 0.7, None)]
+)
+SLOT_LEAF = 0
+SLOT_MARK = LEAF_VARIANTS
+SLOT_STEM = LEAF_VARIANTS + 1
+SLOT_FLOWER = LEAF_VARIANTS + 2
+SLOT_FLOWER_BASE = LEAF_VARIANTS + 3
+SLOT_CALYX = LEAF_VARIANTS + 4
+SLOT_WITHERED = LEAF_VARIANTS + 5
+
+
+def face_slots(mb):
+    """Material slot index for every face (pure Python)."""
+    at = mb.attrs
+    out = []
+    for face, mat, tag in zip(mb.faces, mb.mats, mb.tags):
+        n = len(face)
+
+        def avg(name):
+            vals = at[name]
+            return sum(vals[i] for i in face) / n
+
+        if mat == MAT_LEAF:
+            if tag == "mark":
+                out.append(SLOT_MARK)
+            else:
+                out.append(SLOT_LEAF + min(LEAF_VARIANTS - 1,
+                                           int(avg("variation") * LEAF_VARIANTS)))
+        elif mat == MAT_FLOWER:
+            t = avg("part_t")
+            if avg("age") > 0.5:
+                out.append(SLOT_WITHERED)
+            elif t <= 0.3 + 1e-6:
+                out.append(SLOT_CALYX)
+            elif t < 0.5:
+                out.append(SLOT_FLOWER_BASE)
+            else:
+                out.append(SLOT_FLOWER)
+        else:
+            out.append(SLOT_STEM)
+    return out
+
+
+def variant_color(color, index, amount):
+    """Slightly lighter / darker, warmer / cooler version of ``color``."""
+    import colorsys
+    if index is None or LEAF_VARIANTS < 2:
+        return tuple(color)
+    o = index / (LEAF_VARIANTS - 1) * 2.0 - 1.0   # -1 .. 1
+    h, sat, val = colorsys.rgb_to_hsv(*color)
+    h = (h + o * amount * 0.03) % 1.0
+    sat = min(1.0, max(0.0, sat * (1.0 - o * amount * 0.15)))
+    val = min(1.0, max(0.0, val * (1.0 + o * amount * 0.45)))
+    return colorsys.hsv_to_rgb(h, sat, val)
 
 
 def _plain_material(name, color, roughness):
@@ -584,7 +721,6 @@ def _plain_material(name, color, roughness):
     except (AttributeError, TypeError):
         pass
     tree = mat.node_tree
-    bsdf = None
     if tree is not None:
         bsdf = next((n for n in tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
         if bsdf is None:
@@ -600,12 +736,19 @@ def _plain_material(name, color, roughness):
     return mat
 
 
+def make_materials(colors, variation):
+    mats = []
+    for name, key, rough, variant in SLOTS:
+        col = variant_color(colors[key], variant, variation)
+        mats.append(_plain_material(name, col, rough))
+    return mats
+
+
 def create_mesh(name, mb):
-    """Mesh with two material slots: 0 = leaf & stems, 1 = flowers."""
+    """Mesh whose faces are sorted into the material slots of ``SLOTS``."""
     me = bpy.data.meshes.new(name)
     me.from_pydata(mb.verts, [], mb.faces)
-    me.polygons.foreach_set("material_index",
-                            [1 if m == MAT_FLOWER else 0 for m in mb.mats])
+    me.polygons.foreach_set("material_index", face_slots(mb))
     try:
         me.polygons.foreach_set("use_smooth", [True] * len(mb.faces))
     except (AttributeError, TypeError, RuntimeError):
@@ -651,6 +794,9 @@ if bpy is not None:
                                     min=0.005, unit="LENGTH")
         stolon_wander: FloatProperty(name="茎のうねり", default=DEFAULTS["stolon_wander"],
                                      min=0.0, max=1.5)
+        stem_curve: FloatProperty(name="茎の曲がり", default=DEFAULTS["stem_curve"],
+                                  min=0.0, max=3.0,
+                                  description="葉柄・花茎・ほふく茎の曲がりやうねりの強さ")
         center_leaves: IntProperty(name="株元の葉の数", default=DEFAULTS["center_leaves"], min=0, max=30)
 
         leaflet_length: FloatProperty(name="小葉の長さ", default=DEFAULTS["leaflet_length"],
@@ -688,11 +834,24 @@ if bpy is not None:
         leaf_resolution: IntProperty(name="葉の解像度", default=DEFAULTS["leaf_resolution"], min=0, max=6)
         stem_segments: IntProperty(name="茎の分割数", default=DEFAULTS["stem_segments"], min=3, max=16)
         floret_segments: IntProperty(name="小花の分割数", default=DEFAULTS["floret_segments"], min=3, max=12)
-        leaf_color: FloatVectorProperty(name="葉の色", subtype="COLOR", size=3,
-                                        min=0.0, max=1.0, default=LEAF_COLOR,
-                                        description="葉と茎の色")
-        flower_color: FloatVectorProperty(name="花の色", subtype="COLOR", size=3,
-                                          min=0.0, max=1.0, default=FLOWER_COLOR)
+        leaf_color: FloatVectorProperty(name="葉", subtype="COLOR", size=3, min=0.0, max=1.0,
+                                        default=COLOR_DEFAULTS["leaf_color"])
+        mark_color: FloatVectorProperty(name="葉の白い斑", subtype="COLOR", size=3, min=0.0, max=1.0,
+                                        default=COLOR_DEFAULTS["mark_color"])
+        stem_color: FloatVectorProperty(name="茎", subtype="COLOR", size=3, min=0.0, max=1.0,
+                                        default=COLOR_DEFAULTS["stem_color"])
+        flower_color: FloatVectorProperty(name="花びら", subtype="COLOR", size=3, min=0.0, max=1.0,
+                                          default=COLOR_DEFAULTS["flower_color"])
+        flower_base_color: FloatVectorProperty(name="花びらの根元", subtype="COLOR", size=3,
+                                               min=0.0, max=1.0,
+                                               default=COLOR_DEFAULTS["flower_base_color"])
+        calyx_color: FloatVectorProperty(name="がく", subtype="COLOR", size=3, min=0.0, max=1.0,
+                                         default=COLOR_DEFAULTS["calyx_color"])
+        withered_color: FloatVectorProperty(name="しおれた花", subtype="COLOR", size=3,
+                                            min=0.0, max=1.0,
+                                            default=COLOR_DEFAULTS["withered_color"])
+        color_variation: FloatProperty(name="葉の色のばらつき", default=0.4, min=0.0, max=1.0,
+                                       description="葉ごとに明るさ・色味を少し変える")
         use_materials: BoolProperty(name="マテリアルを作成", default=True)
 
         def draw(self, context):
@@ -709,7 +868,7 @@ if bpy is not None:
             box.label(text="ほふく茎", icon="CURVE_PATH")
             c = box.column(align=True)
             for key in ("stolon_count", "stolon_length", "node_spacing",
-                        "stolon_wander", "center_leaves"):
+                        "stolon_wander", "stem_curve", "center_leaves"):
                 c.prop(self, key)
 
             box = layout.box()
@@ -731,8 +890,12 @@ if bpy is not None:
             box = layout.box()
             box.label(text="色", icon="COLOR")
             c = box.column(align=True)
-            c.prop(self, "leaf_color")
-            c.prop(self, "flower_color")
+            for key in ("leaf_color", "mark_color", "stem_color", "color_variation"):
+                c.prop(self, key)
+            c.separator()
+            for key in ("flower_color", "flower_base_color", "calyx_color", "withered_color"):
+                c.prop(self, key)
+            c.separator()
             c.prop(self, "use_materials")
 
             box = layout.box()
@@ -746,8 +909,9 @@ if bpy is not None:
             mb = build_clover(params)
             me = create_mesh("WhiteClover", mb)
             if self.use_materials:
-                me.materials.append(_plain_material("Clover_Leaf", self.leaf_color, 0.5))
-                me.materials.append(_plain_material("Clover_Flower", self.flower_color, 0.6))
+                colors = {key: tuple(getattr(self, key)) for key in COLOR_DEFAULTS}
+                for mat in make_materials(colors, self.color_variation):
+                    me.materials.append(mat)
 
             obj = bpy.data.objects.new("WhiteClover", me)
             context.collection.objects.link(obj)
