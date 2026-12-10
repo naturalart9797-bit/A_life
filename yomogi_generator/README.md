@@ -13,6 +13,9 @@ Blender で秋 (開花期) のヨモギ (*Artemisia indica* var. *maximowiczii*)
 - またはサイドバー (N キー) の **ヨモギ** タブのボタン
 - 生成後、左下の「調整」パネルでシード・草丈・葉の切れ込み・色などを変更できます
 
+## v1.4 の変更点
+- マテリアルを 1 つに統合 (部位ごとの色は頂点カラー `Col` に焼き込み)
+
 ## v1.3 の変更点
 - マテリアルを簡素化 (葉 4 ノード、茎・頭花は Principled BSDF のみ)
 
@@ -43,10 +46,9 @@ Blender で秋 (開花期) のヨモギ (*Artemisia indica* var. *maximowiczii*)
 | 皺・うねり / 下葉の垂れ | 葉の立体感 |
 | ディテール | 葉・茎のポリゴン密度 (既定で 20〜30 万頂点。重い場合は 0.5 前後に) |
 
-## マテリアル (シンプル構成)
-- `Yomogi_Leaf`: Geometry(Backfacing) → Mix(表の緑 / 裏の白っぽい緑) → Principled BSDF
-- `Yomogi_Stem`: Principled BSDF (単色)
-- `Yomogi_Flower`: Principled BSDF (単色)
+## マテリアル (1 つだけ)
+`Yomogi`: Attribute("Col") → Mix(裏面のみ白っぽい綿毛色, Backfacing) → Principled BSDF
 
-色はアドオンの「色」欄で変更できます。
-メッシュには属性 `yomogi_h` (茎の高さ) / `yomogi_var` (葉ごとの乱数) / `yomogi_dry` (下葉の枯れ) / `yomogi_age` (若い葉) と UV が入っているので、凝ったシェーダーを作りたい場合は Attribute ノードで利用できます。
+葉・茎・頭花の色は頂点カラー `Col` に焼き込んであります (アドオンの「色」欄で変更)。
+ソリッド表示で色を見るには、ビューポートシェーディングの「カラー」を「属性」にしてください。
+メッシュ属性 `yomogi_h` / `yomogi_var` / `yomogi_dry` / `yomogi_age` と UV も入っています。

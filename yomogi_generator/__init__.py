@@ -18,7 +18,7 @@ v1.1 での主な変更
 bl_info = {
     "name": "Yomogi Generator (ヨモギ生成)",
     "author": "A_life",
-    "version": (1, 3, 0),
+    "version": (1, 4, 0),
     "blender": (3, 6, 0),
     "location": "View3D > Add > Mesh > ヨモギ / サイドバー > ヨモギ",
     "description": "秋 (開花期) のヨモギ (Japanese mugwort) をプロシージャルに生成します",
@@ -42,7 +42,7 @@ GOLDEN_ANGLE = math.radians(137.5)
 WITHER = 0.25          # 下葉の枯れ具合 (メッシュ属性 yomogi_dry に書き込む)
 WORLD_Z = Vector((0.0, 0.0, 1.0))
 
-MAT_LEAF, MAT_STEM, MAT_FLOWER = 0, 1, 2
+MAT_LEAF, MAT_STEM, MAT_FLOWER = 0, 1, 2   # 部位 (頂点カラーの塗り分けに使う)
 
 
 # ---------------------------------------------------------------------------
@@ -54,11 +54,17 @@ class MeshBuilder:
 
     ATTRS = ("yomogi_h", "yomogi_var", "yomogi_dry", "yomogi_age")
 
-    def __init__(self):
+    DRY_COLOR = (0.30, 0.22, 0.10)
+
+    def __init__(self, colors=None, underside=(0.5, 0.55, 0.47)):
+        # colors: {MAT_LEAF: rgb, MAT_STEM: rgb, MAT_FLOWER: rgb}
+        self.colors = colors or {MAT_LEAF: (0.05, 0.11, 0.03), MAT_STEM: (0.17, 0.12, 0.08),
+                                 MAT_FLOWER: (0.32, 0.22, 0.12)}
+        self.underside = underside
         self.verts = []
         self.faces = []
-        self.face_mat = []
         self.uv = []
+        self.col = []       # 頂点カラー (部位ごとの色をここに焼き込む → マテリアルは 1 つ)
         # yomogi_h:   0 = 根元, 1 = 先端 (茎の色グラデーション)
         # yomogi_var: 葉ごとの乱数 (色ゆらぎ)
         # yomogi_dry: 枯れ具合
@@ -77,15 +83,27 @@ class MeshBuilder:
         self.attrs["yomogi_var"].extend([float(var)] * n)
         self.attrs["yomogi_dry"].extend([float(dry)] * n)
         self.attrs["yomogi_age"].extend([float(age)] * n)
+        base = self.colors[mat]
+        if mat == MAT_LEAF:
+            # 葉ごとの色ゆらぎ → 若い葉は白っぽく → 下葉は枯れ色
+            c = _lerp3(base, (base[0] * 0.8 + 0.025, base[1] * 0.9 + 0.02, base[2] * 0.55), var)
+            c = _lerp3(c, self.underside, age * 0.4)
+            c = _lerp3(c, self.DRY_COLOR, dry)
+            self.col.extend([(c[0], c[1], c[2], 1.0)] * n)
+        elif mat == MAT_STEM:
+            hs = [float(h)] * n if isinstance(h, (int, float)) else h
+            for hv in hs:                       # 根元ほど少し暗く赤紫がかる
+                k = 0.7 + 0.3 * hv
+                self.col.append((base[0] * (k + 0.1 * (1 - hv)), base[1] * k, base[2] * k, 1.0))
+        else:
+            self.col.extend([(base[0], base[1], base[2], 1.0)] * n)
         for f in faces:
             self.faces.append(tuple(i + off for i in f))
-            self.face_mat.append(mat)
 
     def to_mesh(self, name):
         me = bpy.data.meshes.new(name)
         me.from_pydata(self.verts, [], self.faces)
 
-        me.polygons.foreach_set("material_index", self.face_mat)
         me.polygons.foreach_set("use_smooth", [True] * len(self.faces))
 
         uv_layer = me.uv_layers.new(name="UVMap")
@@ -101,8 +119,20 @@ class MeshBuilder:
             a = me.attributes.new(aname, 'FLOAT', 'POINT')
             a.data.foreach_set("value", data)
 
+        ca = me.color_attributes.new("Col", 'FLOAT_COLOR', 'POINT')
+        ca.data.foreach_set("color", [c for rgba in self.col for c in rgba])
+        try:
+            me.color_attributes.active_color = ca
+            me.color_attributes.render_color_index = me.color_attributes.active_color_index
+        except (AttributeError, TypeError):
+            pass
+
         me.update()
         return me
+
+
+def _lerp3(a, b, t):
+    return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t)
 
 
 # ---------------------------------------------------------------------------
@@ -521,7 +551,9 @@ def grow_path(start, direction, length, nseg, rng, rise=0.0, droop=0.0, wander=0
 
 def build_yomogi(p):
     rng = random.Random(p.seed)
-    b = MeshBuilder()
+    b = MeshBuilder(colors={MAT_LEAF: tuple(p.leaf_color), MAT_STEM: tuple(p.stem_color),
+                            MAT_FLOWER: tuple(p.flower_color)},
+                    underside=tuple(p.underside_color))
     size_mul = 0.92
     flowering = p.flower_density > 0.0
     curvy = p.curviness
@@ -844,12 +876,18 @@ def _new_material(name):
     return mat, nt
 
 
-def make_leaf_material(p):
-    """葉: 表は緑、裏 (綿毛) は白っぽい緑. ノードは 4 つだけ."""
-    mat, nt = _new_material("Yomogi_Leaf")
+def make_material(p):
+    """マテリアルは 1 つだけ.
+
+    頂点カラー "Col" (葉・茎・頭花の色を焼き込み済み) → 裏面だけ白っぽい綿毛色 → Principled BSDF
+    """
+    mat, nt = _new_material("Yomogi")
+    attr = nt.nodes.new("ShaderNodeAttribute")
+    attr.attribute_name = "Col"
+    attr.location = (-550, 100)
     geo = nt.nodes.new("ShaderNodeNewGeometry")
-    geo.location = (-500, 0)
-    col = _mix_color(nt, tuple(p.leaf_color) + (1.0,), tuple(p.underside_color) + (1.0,),
+    geo.location = (-550, -150)
+    col = _mix_color(nt, attr.outputs["Color"], tuple(p.underside_color) + (1.0,),
                      geo.outputs["Backfacing"], (-250, 0))
     bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
     nt.links.new(col, bsdf.inputs["Base Color"])
@@ -861,32 +899,6 @@ def make_leaf_material(p):
     mat.diffuse_color = tuple(p.leaf_color) + (1.0,)
     if hasattr(mat, "use_backface_culling"):
         mat.use_backface_culling = False
-    return mat
-
-
-def make_stem_material(p):
-    """茎: 単色."""
-    mat, nt = _new_material("Yomogi_Stem")
-    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
-    bsdf.inputs["Base Color"].default_value = tuple(p.stem_color) + (1.0,)
-    _set_input(bsdf, ["Roughness"], 0.6)
-    out = nt.nodes.new("ShaderNodeOutputMaterial")
-    out.location = (350, 0)
-    nt.links.new(bsdf.outputs[0], out.inputs["Surface"])
-    mat.diffuse_color = tuple(p.stem_color) + (1.0,)
-    return mat
-
-
-def make_flower_material(p):
-    mat, nt = _new_material("Yomogi_Flower")
-    out = nt.nodes.new("ShaderNodeOutputMaterial")
-    out.location = (400, 0)
-    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
-    bsdf.inputs["Base Color"].default_value = tuple(p.flower_color) + (1.0,)
-    _set_input(bsdf, ["Roughness"], 0.8)
-    _set_input(bsdf, ["Sheen Weight", "Sheen"], 0.5)
-    nt.links.new(bsdf.outputs[0], out.inputs["Surface"])
-    mat.diffuse_color = tuple(p.flower_color) + (1.0,)
     return mat
 
 
@@ -999,9 +1011,7 @@ class MESH_OT_yomogi_add(bpy.types.Operator):
     def execute(self, context):
         builder = build_yomogi(self)
         me = builder.to_mesh("Yomogi")
-        for mat in (make_leaf_material(self), make_stem_material(self),
-                    make_flower_material(self)):
-            me.materials.append(mat)
+        me.materials.append(make_material(self))
 
         obj = bpy.data.objects.new("Yomogi", me)
         obj.location = context.scene.cursor.location.copy()
