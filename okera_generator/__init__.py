@@ -13,7 +13,7 @@
 bl_info = {
     "name": "Okera Generator (オケラ生成)",
     "author": "Claude",
-    "version": (3, 3, 0),
+    "version": (3, 4, 0),
     "blender": (3, 4, 0),
     "location": "View3D > Add > Mesh > オケラ / サイドバー(N) > オケラ",
     "description": "キク科の多年草オケラ (Atractylodes japonica) を手続き的に生成します",
@@ -214,8 +214,6 @@ def add_blade(bm, M, L, W, mat, peak=0.45, power=0.8, teeth=0, spine=0.0,
             v = max(0.0, math.cos(2 * math.pi * vp)) ** 6
             z -= veins * W * v * (1.0 - au) * min(1.0, s * 6.0)
         if irr > 0.0:
-            z += irr * W * 0.025 * math.sin(s * 13.0 + ph[8]) * math.sin(au * 6.0 + ph[9] + side)
-            z += irr * W * 0.012 * math.sin(s * 29.0 + ph[10] + 2.0 * au)
             y += bend * L * s * s
             a = twist * s
             y, z = y * math.cos(a) - z * math.sin(a), y * math.sin(a) + z * math.cos(a)
@@ -408,17 +406,11 @@ def add_leaf(bm, M, size, n_lobes, p, rng):
     roll = Matrix.Rotation(rng.uniform(-0.15, 0.15), 4, "X")
     M2 = M @ end @ tilt @ roll
 
-    def teeth_for(length):
-        return max(3, int(round(p.teeth * length / (size * 0.75))))
-
     def blade(Mb, length, width, peak):
         add_blade(bm, Mb, length, width, MAT_LEAF, peak=peak, power=0.9,
-                  teeth=teeth_for(length), spine=p.spine_length, notch=0.02,
-                  fold=0.30, droop=p.leaf_droop * 0.35, cols=5, acum=0.4,
-                  wave=0.05, wave_freq=rng.uniform(2.5, 4.0), wave_phase=rng.uniform(0, 6.3),
-                  curl=0.06, spine_base=0.08, spine_fwd=1.3, spine_out=0.45,
-                  veins=0.08, vein_freq=rng.uniform(7.5, 9.5), rng=rng,
-                  irregular=p.leaf_irregularity)
+                  rows=28, cols=5, fold=0.25, droop=p.leaf_droop * 0.35, acum=0.4,
+                  wave=0.04, wave_freq=rng.uniform(2.0, 3.0), wave_phase=rng.uniform(0, 6.3),
+                  curl=0.05, rng=rng, irregular=p.leaf_irregularity)
 
     # 幅 W は半幅。オケラの葉は長さ:幅 ≒ 2〜2.5:1 の楕円〜卵状楕円形
     if compound:
@@ -806,12 +798,9 @@ class OKERA_OT_generate(bpy.types.Operator):
     compound_ratio: FloatProperty(name="裂ける葉の割合", description="下から何割の葉を3〜5裂させるか",
                                   default=0.6, min=0.0, max=1.0, subtype="FACTOR")
     max_lobes: IntProperty(name="最大裂片数", default=5, min=3, max=5, step=2)
-    teeth: IntProperty(name="鋸歯の数", default=30, min=0, max=40)
-    spine_length: FloatProperty(name="刺の長さ", default=0.0009, min=0.0, max=0.01, unit="LENGTH",
-                                precision=4)
     leaf_droop: FloatProperty(name="葉の垂れ", default=0.3, min=-0.5, max=1.5)
     leaf_irregularity: FloatProperty(name="葉の不揃いさ",
-                                     description="左右非対称・輪郭のゆらぎ・ねじれ・凹凸・鋸歯の不揃い",
+                                     description="左右非対称・輪郭のゆらぎ・中肋の曲がり・ねじれ",
                                      default=1.0, min=0.0, max=2.0)
 
     branch_count: IntProperty(name="枝の数", default=4, min=0, max=12)
@@ -844,7 +833,7 @@ class OKERA_OT_generate(bpy.types.Operator):
         for k in ("height", "stem_thickness", "stem_lean", "branch_count", "branch_start", "branch_angle"):
             box.prop(self, k)
         box = lay.box(); box.label(text="葉")
-        for k in ("leaf_count", "leaf_size", "compound_ratio", "max_lobes", "teeth", "spine_length", "leaf_droop",
+        for k in ("leaf_count", "leaf_size", "compound_ratio", "max_lobes", "leaf_droop",
                   "leaf_irregularity"):
             box.prop(self, k)
         box = lay.box(); box.label(text="頭花")
