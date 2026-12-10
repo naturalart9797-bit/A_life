@@ -2,15 +2,16 @@
 """White Clover (Trifolium repens / シロツメクサ) procedural generator for Blender.
 
 Geometry is produced by the pure-Python ``build_clover`` function (no bpy
-needed), and turned into a single mesh object.  Faces are sorted into
-plain Principled BSDF materials (leaf, leaf mark, stem, petal, petal base,
-calyx, withered floret) whose colours are chosen in the operator panel.
+needed), and turned into a single mesh object with two materials,
+"Clover_Leaf" (leaves, leaf mark, stems) and "Clover_Flower" (calyx, petal
+base, petal, withered florets).  In each, one constant Color Ramp picks the
+part's colour from the UV X coordinate; the colours come from the panel.
 """
 
 bl_info = {
     "name": "White Clover Generator (シロツメクサ)",
     "author": "A_life",
-    "version": (1, 5, 0),
+    "version": (1, 6, 0),
     "blender": (3, 0, 0),
     "location": "View3D > Sidebar (N) > Clover  /  Add > Mesh > シロツメクサ",
     "description": "シロツメクサ（白詰草）を手続き的に生成します",
@@ -648,16 +649,12 @@ COLOR_DEFAULTS = {            # linear RGB
 }
 
 LEAF_VARIANTS = 2
-# (material name, colour key, roughness, variant index or None)
-SLOTS = (
-    [("Clover_Leaf_%s" % "AB"[i], "leaf_color", 0.45, i) for i in range(LEAF_VARIANTS)]
-    + [("Clover_LeafMark", "mark_color", 0.45, None),
-       ("Clover_Stem", "stem_color", 0.5, None),
-       ("Clover_Flower", "flower_color", 0.6, None),
-       ("Clover_FlowerBase", "flower_base_color", 0.6, None),
-       ("Clover_Calyx", "calyx_color", 0.55, None),
-       ("Clover_Withered", "withered_color", 0.7, None)]
-)
+
+# Only two materials.  Inside each one, a Color Ramp (constant
+# interpolation) picks the colour of a part from the UV's X coordinate:
+# every face's UV X is set to the middle of its part's band.
+#   material 0  Clover_Leaf   : leaf A | leaf B | leaf mark | stem
+#   material 1  Clover_Flower : calyx | petal base | petal | withered
 SLOT_LEAF = 0
 SLOT_MARK = LEAF_VARIANTS
 SLOT_STEM = LEAF_VARIANTS + 1
@@ -699,67 +696,120 @@ def face_slots(mb):
     return out
 
 
-def variant_color(color, index, amount):
-    """Slightly lighter / darker, warmer / cooler version of ``color``."""
+# slot -> (material index, UV x)
+SLOT_LAYOUT = {
+    SLOT_LEAF: (0, 0.25), SLOT_LEAF + 1: (0, 0.75),
+    SLOT_MARK: (0, 1.5), SLOT_STEM: (0, 2.5),
+    SLOT_CALYX: (1, 0.5), SLOT_FLOWER_BASE: (1, 1.5),
+    SLOT_FLOWER: (1, 2.5), SLOT_WITHERED: (1, 3.5),
+}
+MATERIALS = (
+    # name, roughness, number of UV bands, [(ramp position, colour key, variant)]
+    ("Clover_Leaf", 0.45, 3, [(0.0, "leaf_color", -1), (0.5 / 3, "leaf_color", 1),
+                              (1 / 3, "mark_color", 0), (2 / 3, "stem_color", 0)]),
+    ("Clover_Flower", 0.6, 4, [(0.0, "calyx_color", 0), (0.25, "flower_base_color", 0),
+                               (0.5, "flower_color", 0), (0.75, "withered_color", 0)]),
+)
+
+
+def variant_color(color, offset, amount):
+    """Lighter (offset > 0) or darker (offset < 0) version of ``color``."""
     import colorsys
-    if index is None or LEAF_VARIANTS < 2:
+    if not offset:
         return tuple(color)
-    o = index / (LEAF_VARIANTS - 1) * 2.0 - 1.0   # -1 .. 1
     h, sat, val = colorsys.rgb_to_hsv(*color)
-    h = (h + o * amount * 0.03) % 1.0
-    sat = min(1.0, max(0.0, sat * (1.0 - o * amount * 0.15)))
-    val = min(1.0, max(0.0, val * (1.0 + o * amount * 0.45)))
+    h = (h + offset * amount * 0.03) % 1.0
+    sat = min(1.0, max(0.0, sat * (1.0 - offset * amount * 0.15)))
+    val = min(1.0, max(0.0, val * (1.0 + offset * amount * 0.45)))
     return colorsys.hsv_to_rgb(h, sat, val)
 
 
-def _plain_material(name, color, roughness):
-    """A plain Principled BSDF material whose Base Color is ``color``."""
+def _material(name, roughness, bands, stops):
+    """Texture Coordinate(UV) -> Separate XYZ -> Math(x / bands)
+    -> Color Ramp (constant) -> Principled BSDF."""
     mat = bpy.data.materials.new(name)
-    rgba = (color[0], color[1], color[2], 1.0)
     try:
         mat.use_nodes = True  # deprecated (always on) in Blender 5.x
     except (AttributeError, TypeError):
         pass
-    tree = mat.node_tree
-    if tree is not None:
-        bsdf = next((n for n in tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
-        if bsdf is None:
-            tree.nodes.clear()
-            out = tree.nodes.new("ShaderNodeOutputMaterial")
-            out.location = (300, 0)
-            bsdf = tree.nodes.new("ShaderNodeBsdfPrincipled")
-            tree.links.new(bsdf.outputs[0], out.inputs["Surface"])
-        bsdf.inputs["Base Color"].default_value = rgba
-        if "Roughness" in bsdf.inputs:
-            bsdf.inputs["Roughness"].default_value = roughness
-    mat.diffuse_color = rgba  # viewport (Solid) colour
+    nodes, links = mat.node_tree.nodes, mat.node_tree.links
+    nodes.clear()
+    out = nodes.new("ShaderNodeOutputMaterial")
+    out.location = (500, 0)
+    bsdf = nodes.new("ShaderNodeBsdfPrincipled")
+    bsdf.location = (200, 0)
+    if "Roughness" in bsdf.inputs:
+        bsdf.inputs["Roughness"].default_value = roughness
+    links.new(bsdf.outputs[0], out.inputs["Surface"])
+
+    coord = nodes.new("ShaderNodeTexCoord")
+    coord.location = (-800, 0)
+    sep = nodes.new("ShaderNodeSeparateXYZ")
+    sep.location = (-600, 0)
+    div = nodes.new("ShaderNodeMath")
+    div.location = (-420, 0)
+    div.operation = "DIVIDE"
+    div.inputs[1].default_value = float(bands)
+    ramp = nodes.new("ShaderNodeValToRGB")
+    ramp.location = (-240, 0)
+    ramp.label = "部位ごとの色"
+    links.new(coord.outputs["UV"], sep.inputs[0])
+    links.new(sep.outputs["X"], div.inputs[0])
+    links.new(div.outputs[0], ramp.inputs["Fac"])
+    links.new(ramp.outputs["Color"], bsdf.inputs["Base Color"])
+
+    cr = ramp.color_ramp
+    cr.interpolation = "CONSTANT"
+    elements = cr.elements
+    elements[0].position = stops[0][0]
+    elements[1].position = stops[1][0]
+    for pos, _col in stops[2:]:
+        elements.new(pos)
+    for el, (_pos, col) in zip(sorted(elements, key=lambda e: e.position), stops):
+        el.color = (col[0], col[1], col[2], 1.0)
+    first = stops[0][1]
+    mat.diffuse_color = (first[0], first[1], first[2], 1.0)  # Solid view
     return mat
 
 
 def make_materials(colors, variation):
     mats = []
-    for name, key, rough, variant in SLOTS:
-        col = variant_color(colors[key], variant, variation)
-        mats.append(_plain_material(name, col, rough))
+    for name, rough, bands, stops in MATERIALS:
+        resolved = [(pos, variant_color(colors[key], off, variation))
+                    for pos, key, off in stops]
+        mats.append(_material(name, rough, bands, resolved))
     return mats
 
 
+def face_material_uvs(mb):
+    """Material index per face and UV per face corner (flat list)."""
+    slots = face_slots(mb)
+    mat_idx = []
+    uvs = []
+    for face, slot in zip(mb.faces, slots):
+        m, x = SLOT_LAYOUT[slot]
+        mat_idx.append(m)
+        for vi in face:
+            uvs.append((x, mb.uvs[vi][1]))
+    return mat_idx, uvs
+
+
 def create_mesh(name, mb):
-    """Mesh whose faces are sorted into the material slots of ``SLOTS``."""
+    """Mesh with two material slots (see ``MATERIALS``)."""
     me = bpy.data.meshes.new(name)
     me.from_pydata(mb.verts, [], mb.faces)
-    me.polygons.foreach_set("material_index", face_slots(mb))
+    mat_idx, corner_uvs = face_material_uvs(mb)
+    me.polygons.foreach_set("material_index", mat_idx)
     try:
         me.polygons.foreach_set("use_smooth", [True] * len(mb.faces))
     except (AttributeError, TypeError, RuntimeError):
         me.shade_smooth()
 
+    # from_pydata keeps the face / corner order, so corners map 1:1 to loops
     uv_layer = me.uv_layers.new(name="UVMap")
-    loop_vi = [0] * len(me.loops)
-    me.loops.foreach_get("vertex_index", loop_vi)
     flat = []
-    for vi in loop_vi:
-        flat.extend(mb.uvs[vi])
+    for uv in corner_uvs:
+        flat.extend(uv)
     uv_layer.data.foreach_set("uv", flat)
 
     me.validate(clean_customdata=False)
