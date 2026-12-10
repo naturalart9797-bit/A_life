@@ -2,16 +2,15 @@
 """White Clover (Trifolium repens / シロツメクサ) procedural generator for Blender.
 
 Geometry is produced by the pure-Python ``build_clover`` function (no bpy
-needed), and turned into a single mesh object with ONE material
-("Clover": Image Texture -> Principled BSDF).  All colours live in one small
-palette image ("Clover_Palette", packed into the .blend); the mesh UVs point
-each part to its colour in that image.
+needed), and turned into a single mesh object with two plain materials
+(Principled BSDF only): "Clover_Leaf" (leaves and stems) and "Clover_Flower".
+Their colours are set from the operator's 葉の色 / 花の色 colour pickers.
 """
 
 bl_info = {
     "name": "White Clover Generator (シロツメクサ)",
     "author": "A_life",
-    "version": (1, 3, 0),
+    "version": (1, 4, 0),
     "blender": (3, 0, 0),
     "location": "View3D > Sidebar (N) > Clover  /  Add > Mesh > シロツメクサ",
     "description": "シロツメクサ（白詰草）を手続き的に生成します",
@@ -23,7 +22,8 @@ import random
 
 try:
     import bpy
-    from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty
+    from bpy.props import (BoolProperty, EnumProperty, FloatProperty,
+                           FloatVectorProperty, IntProperty)
 except ImportError:  # allows testing the geometry code outside Blender
     bpy = None
 
@@ -571,157 +571,52 @@ def build_clover(params=None):
 # Blender side: materials, mesh object, operator, UI
 # ---------------------------------------------------------------------------
 
-LEAF_DARK = (0.035, 0.13, 0.02)
-LEAF_LIGHT = (0.07, 0.19, 0.03)
-LEAF_MARK = (0.32, 0.45, 0.26)
-STEM_A = (0.12, 0.22, 0.06)
-STEM_B = (0.2, 0.2, 0.07)
-CALYX = (0.18, 0.3, 0.08)
-PETAL_WHITE = (0.85, 0.85, 0.8)
-PETAL_PINK = (0.8, 0.5, 0.55)
-WITHERED = (0.35, 0.22, 0.1)
+LEAF_COLOR = (0.05, 0.16, 0.03)      # linear RGB defaults
+FLOWER_COLOR = (0.85, 0.85, 0.8)
 
 
-def _mix3(a, b, t):
-    return (a[0] + (b[0] - a[0]) * t,
-            a[1] + (b[1] - a[1]) * t,
-            a[2] + (b[2] - a[2]) * t)
-
-
-# --- palette texture -------------------------------------------------------
-# One small image holds every colour of the plant.  Each part's UVs point
-# into its own region of the image, so one material with one Image Texture
-# node colours everything (no colour attributes involved).
-#
-#   rows  0- 7 : stem     u = variation
-#   rows  8-31 : leaf     u = variation, v = white leaf mark
-#   rows 32-63 : flower   u = base -> tip, v = withered amount
-
-PALETTE_SIZE = 64
-PALETTE_REGIONS = {MAT_STEM: (0, 8), MAT_LEAF: (8, 32), MAT_FLOWER: (32, 64)}
-
-
-def part_color(mat, u, v):
-    """Linear RGB of a part at local palette coordinate (u, v) in 0..1."""
-    if mat == MAT_LEAF:
-        return _mix3(_mix3(LEAF_DARK, LEAF_LIGHT, u), LEAF_MARK, v)
-    if mat == MAT_FLOWER:
-        pink = 0.35 * (1.0 - smoothstep(0.45, 0.95, u))
-        petal = _mix3(PETAL_WHITE, PETAL_PINK, pink)
-        fresh = _mix3(CALYX, petal, smoothstep(0.3, 0.45, u))
-        return _mix3(fresh, WITHERED, v)
-    return _mix3(STEM_A, STEM_B, u)
-
-
-def _palette_uv(mat, u, v):
-    n = PALETTE_SIZE
-    r0, r1 = PALETTE_REGIONS[mat]
-    u = min(1.0, max(0.0, u))
-    v = min(1.0, max(0.0, v))
-    # stay one texel inside the region so linear filtering never bleeds
-    x = (0.5 + u * (n - 1)) / n
-    y = (r0 + 1.5 + v * (r1 - r0 - 3)) / n
-    return (x, y)
-
-
-def palette_uvs(mb):
-    """Per-vertex UVs pointing into the palette texture."""
-    vert_mat = [MAT_STEM] * len(mb.verts)
-    for face, mat in zip(mb.faces, mb.mats):
-        for vi in face:
-            vert_mat[vi] = mat
-    at = mb.attrs
-    uvs = []
-    for i, mat in enumerate(vert_mat):
-        if mat == MAT_LEAF:
-            uvs.append(_palette_uv(mat, at["variation"][i], at["clover_mask"][i]))
-        elif mat == MAT_FLOWER:
-            uvs.append(_palette_uv(mat, at["part_t"][i], at["age"][i]))
-        else:
-            uvs.append(_palette_uv(mat, at["variation"][i], 0.0))
-    return uvs
-
-
-def _to_srgb(c):
-    c = min(1.0, max(0.0, c))
-    return c * 12.92 if c <= 0.0031308 else 1.055 * c ** (1.0 / 2.4) - 0.055
-
-
-def palette_pixels():
-    """Flat RGBA list (sRGB, bottom row first) for the palette image."""
-    n = PALETTE_SIZE
-    px = []
-    for row in range(n):
-        mat = next(m for m, (r0, r1) in PALETTE_REGIONS.items() if r0 <= row < r1)
-        r0, r1 = PALETTE_REGIONS[mat]
-        v = (row - r0 - 1.0) / (r1 - r0 - 3)
-        for col in range(n):
-            c = part_color(mat, col / (n - 1), min(1.0, max(0.0, v)))
-            px.extend((_to_srgb(c[0]), _to_srgb(c[1]), _to_srgb(c[2]), 1.0))
-    return px
-
-
-MATERIAL_NAME = "Clover"
-PALETTE_NAME = "Clover_Palette"
-
-
-def get_palette_image():
-    img = bpy.data.images.get(PALETTE_NAME)
-    if img is None or tuple(img.size) != (PALETTE_SIZE, PALETTE_SIZE):
-        img = bpy.data.images.new(PALETTE_NAME, PALETTE_SIZE, PALETTE_SIZE, alpha=False)
-    img.pixels.foreach_set(palette_pixels())
-    img.update()
-    try:
-        img.pack()  # saved inside the .blend file
-    except RuntimeError:
-        pass
-    return img
-
-
-def get_material():
-    """One simple material: Image Texture (palette) -> Principled BSDF."""
-    img = get_palette_image()
-    mat = bpy.data.materials.get(MATERIAL_NAME)
-    if mat is None:
-        mat = bpy.data.materials.new(MATERIAL_NAME)
+def _plain_material(name, color, roughness):
+    """A plain Principled BSDF material whose Base Color is ``color``."""
+    mat = bpy.data.materials.new(name)
+    rgba = (color[0], color[1], color[2], 1.0)
     try:
         mat.use_nodes = True  # deprecated (always on) in Blender 5.x
     except (AttributeError, TypeError):
         pass
-    nodes, links = mat.node_tree.nodes, mat.node_tree.links
-    if any(n.type == "TEX_IMAGE" and n.image == img for n in nodes):
-        return mat  # already set up (keeps the user's own tweaks)
-    nodes.clear()
-    out = nodes.new("ShaderNodeOutputMaterial")
-    out.location = (300, 0)
-    bsdf = nodes.new("ShaderNodeBsdfPrincipled")
-    bsdf.location = (0, 0)
-    if "Roughness" in bsdf.inputs:
-        bsdf.inputs["Roughness"].default_value = 0.5
-    tex = nodes.new("ShaderNodeTexImage")
-    tex.location = (-320, 0)
-    tex.image = img
-    links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
-    links.new(bsdf.outputs[0], out.inputs["Surface"])
-    mat.diffuse_color = (0.1, 0.25, 0.06, 1.0)
+    tree = mat.node_tree
+    bsdf = None
+    if tree is not None:
+        bsdf = next((n for n in tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+        if bsdf is None:
+            tree.nodes.clear()
+            out = tree.nodes.new("ShaderNodeOutputMaterial")
+            out.location = (300, 0)
+            bsdf = tree.nodes.new("ShaderNodeBsdfPrincipled")
+            tree.links.new(bsdf.outputs[0], out.inputs["Surface"])
+        bsdf.inputs["Base Color"].default_value = rgba
+        if "Roughness" in bsdf.inputs:
+            bsdf.inputs["Roughness"].default_value = roughness
+    mat.diffuse_color = rgba  # viewport (Solid) colour
     return mat
 
 
 def create_mesh(name, mb):
+    """Mesh with two material slots: 0 = leaf & stems, 1 = flowers."""
     me = bpy.data.meshes.new(name)
     me.from_pydata(mb.verts, [], mb.faces)
+    me.polygons.foreach_set("material_index",
+                            [1 if m == MAT_FLOWER else 0 for m in mb.mats])
     try:
         me.polygons.foreach_set("use_smooth", [True] * len(mb.faces))
     except (AttributeError, TypeError, RuntimeError):
         me.shade_smooth()
 
-    uvs = palette_uvs(mb)
     uv_layer = me.uv_layers.new(name="UVMap")
     loop_vi = [0] * len(me.loops)
     me.loops.foreach_get("vertex_index", loop_vi)
     flat = []
     for vi in loop_vi:
-        flat.extend(uvs[vi])
+        flat.extend(mb.uvs[vi])
     uv_layer.data.foreach_set("uv", flat)
 
     me.validate(clean_customdata=False)
@@ -793,6 +688,11 @@ if bpy is not None:
         leaf_resolution: IntProperty(name="葉の解像度", default=DEFAULTS["leaf_resolution"], min=0, max=6)
         stem_segments: IntProperty(name="茎の分割数", default=DEFAULTS["stem_segments"], min=3, max=16)
         floret_segments: IntProperty(name="小花の分割数", default=DEFAULTS["floret_segments"], min=3, max=12)
+        leaf_color: FloatVectorProperty(name="葉の色", subtype="COLOR", size=3,
+                                        min=0.0, max=1.0, default=LEAF_COLOR,
+                                        description="葉と茎の色")
+        flower_color: FloatVectorProperty(name="花の色", subtype="COLOR", size=3,
+                                          min=0.0, max=1.0, default=FLOWER_COLOR)
         use_materials: BoolProperty(name="マテリアルを作成", default=True)
 
         def draw(self, context):
@@ -829,9 +729,16 @@ if bpy is not None:
                 c.prop(self, key)
 
             box = layout.box()
+            box.label(text="色", icon="COLOR")
+            c = box.column(align=True)
+            c.prop(self, "leaf_color")
+            c.prop(self, "flower_color")
+            c.prop(self, "use_materials")
+
+            box = layout.box()
             box.label(text="品質", icon="MOD_SUBSURF")
             c = box.column(align=True)
-            for key in ("leaf_resolution", "stem_segments", "floret_segments", "use_materials"):
+            for key in ("leaf_resolution", "stem_segments", "floret_segments"):
                 c.prop(self, key)
 
         def execute(self, context):
@@ -839,7 +746,8 @@ if bpy is not None:
             mb = build_clover(params)
             me = create_mesh("WhiteClover", mb)
             if self.use_materials:
-                me.materials.append(get_material())
+                me.materials.append(_plain_material("Clover_Leaf", self.leaf_color, 0.5))
+                me.materials.append(_plain_material("Clover_Flower", self.flower_color, 0.6))
 
             obj = bpy.data.objects.new("WhiteClover", me)
             context.collection.objects.link(obj)
