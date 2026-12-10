@@ -11,7 +11,7 @@ part's colour from the UV X coordinate; the colours come from the panel.
 bl_info = {
     "name": "White Clover Generator (シロツメクサ)",
     "author": "A_life",
-    "version": (1, 7, 1),
+    "version": (1, 7, 2),
     "blender": (3, 0, 0),
     "location": "View3D > Sidebar (N) > Clover  /  Add > Mesh > シロツメクサ",
     "description": "シロツメクサ（白詰草）を手続き的に生成します",
@@ -533,7 +533,7 @@ def add_plant(mb, rng, p, origin):
     for i in range(p["center_leaves"]):
         a = rng.uniform(0.0, 2.0 * math.pi)
         make_leaf(crown, (math.cos(a), math.sin(a), 0.0), rng.uniform(0.85, 1.1))
-    for i in range(max(0, p["center_leaves"] // 3)):
+    for i in range(max(0, p["center_leaves"] // 5)):
         a = rng.uniform(0.0, 2.0 * math.pi)
         maybe_flower(crown, (math.cos(a), math.sin(a), 0.0))
 
@@ -597,7 +597,7 @@ DEFAULTS = {
     "stolon_wander": 0.35,
     "stolon_radius": 0.0013,
     "center_leaves": 6,
-    "leaflet_length": 0.018,
+    "leaflet_length": 0.016,
     "leaflet_width": 1.25,
     "shape_power": 2.4,
     "notch": 0.09,
@@ -612,10 +612,10 @@ DEFAULTS = {
     "five_leaf_chance": 0.002,
     "mark_strength": 0.85,
     "mark_chance": 0.8,
-    "flower_chance": 0.35,
+    "flower_chance": 0.12,
     "peduncle_length": 0.13,
     "peduncle_radius": 0.0009,
-    "head_radius": 0.007,
+    "head_radius": 0.009,
     "floret_count": 70,
     "floret_segments": 5,
     "wilt": 0.3,
