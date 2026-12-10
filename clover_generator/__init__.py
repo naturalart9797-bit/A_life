@@ -15,7 +15,7 @@ Per-vertex float attributes written to the mesh (usable in shaders):
 bl_info = {
     "name": "White Clover Generator (シロツメクサ)",
     "author": "A_life",
-    "version": (1, 0, 2),
+    "version": (1, 1, 0),
     "blender": (3, 0, 0),
     "location": "View3D > Sidebar (N) > Clover  /  Add > Mesh > シロツメクサ",
     "description": "シロツメクサ（白詰草）を手続き的に生成します",
@@ -147,7 +147,7 @@ class MeshBuilder:
 
     # -- tube along a poly-line with parallel-transport frames ---------------
     def tube(self, pts, radii, segments, mat, cap_end=True, age=0.0,
-             variation=0.0, start_normal=None):
+             variation=0.0, start_normal=None, t_range=(0.0, 1.0)):
         n = len(pts)
         if n < 2:
             return
@@ -171,13 +171,14 @@ class MeshBuilder:
             prev_t = t
             binormal = v_cross(t, normal)
             u = i / (n - 1)
+            pt = t_range[0] + (t_range[1] - t_range[0]) * u
             ring = []
             for j in range(segments):
                 a = 2.0 * math.pi * j / segments
                 off = v_add(v_mul(normal, math.cos(a) * radii[i]),
                             v_mul(binormal, math.sin(a) * radii[i]))
                 ring.append(self.vert(v_add(pts[i], off), (j / segments, u),
-                                      part_t=u, age=age, variation=variation))
+                                      part_t=pt, age=age, variation=variation))
             rings.append(ring)
 
         for i in range(n - 1):
@@ -187,11 +188,39 @@ class MeshBuilder:
                 self.face((r0[j], r0[k], r1[k], r1[j]), mat)
 
         if cap_end and radii[-1] > 1e-9:
-            c = self.vert(pts[-1], (0.5, 1.0), part_t=1.0, age=age,
+            c = self.vert(pts[-1], (0.5, 1.0), part_t=t_range[1], age=age,
                           variation=variation)
             last = rings[-1]
             for j in range(segments):
                 self.face((c, last[j], last[(j + 1) % segments]), mat)
+
+
+    # -- thin ribbon surface (petals) ------------------------------------------
+    def ribbon(self, centre, side, half_widths, fold, mat, cols=2, age=0.0,
+               variation=0.0, t_range=(0.0, 1.0)):
+        """Strip along the centre line.  ``fold`` lifts the edges along the
+        surface normal, giving a shallow V / boat-shaped cross-section."""
+        n = len(centre)
+        rows = []
+        for i in range(n):
+            a = centre[max(0, i - 1)]
+            b = centre[min(n - 1, i + 1)]
+            tangent = v_norm(v_sub(b, a))
+            normal = v_norm(v_cross(side, tangent))
+            u = i / (n - 1)
+            pt = t_range[0] + (t_range[1] - t_range[0]) * u
+            row = []
+            for c in range(-cols, cols + 1):
+                f = c / cols
+                off = v_add(v_mul(side, f * half_widths[i]),
+                            v_mul(normal, fold * half_widths[i] * f * f))
+                row.append(self.vert(v_add(centre[i], off), (0.5 + 0.5 * f, u),
+                                     part_t=pt, age=age, variation=variation))
+            rows.append(row)
+        for i in range(n - 1):
+            r0, r1 = rows[i], rows[i + 1]
+            for c in range(2 * cols):
+                self.face((r0[c], r0[c + 1], r1[c + 1], r1[c]), mat)
 
 
 # ---------------------------------------------------------------------------
@@ -327,10 +356,8 @@ def add_flower(mb, rng, p, start, lean, peduncle_len, wilt):
     n = p["floret_count"]
     z_min = -0.6
     golden = math.pi * (3.0 - math.sqrt(5.0))
-    fr = R * 0.15          # floret tube radius
-    seg = p["floret_segments"]
-    profile_t = (0.0, 0.12, 0.28, 0.42, 0.62, 0.84, 1.0)
-    profile_r = (0.35, 0.55, 0.62, 0.45, 0.6, 0.95, 0.3)
+    seg = max(3, p["floret_segments"] - 1)
+    rows = max(5, p["floret_segments"] + 3)
 
     for i in range(n):
         z = 1.0 - (i + 0.5) / n * (1.0 - z_min)
@@ -339,7 +366,7 @@ def add_flower(mb, rng, p, start, lean, peduncle_len, wilt):
         u_local = (rad * math.cos(phi), rad * math.sin(phi), z)
         h = (z - z_min) / (1.0 - z_min)        # 0 = bottom of head, 1 = top
         age = smoothstep(0.0, 0.18, wilt - h)  # older florets are lower
-        bud = smoothstep(0.78, 1.0, h) * (1.0 - wilt * 0.5)
+        bud = smoothstep(0.8, 1.0, h) * (1.0 - wilt * 0.5)
 
         u = frame_apply(frame, (0.0, 0.0, 0.0), u_local)
         horiz = v_sub(u, v_mul(axis, v_dot(u, axis)))
@@ -350,17 +377,62 @@ def add_flower(mb, rng, p, start, lean, peduncle_len, wilt):
         d = v_norm(v_add(d, (rng.uniform(-1, 1) * 0.12,
                              rng.uniform(-1, 1) * 0.12,
                              rng.uniform(-1, 1) * 0.12)))
+        add_floret(mb, rng, p, v_add(centre, v_mul(u, R * 0.2)), d, axis, R,
+                   age, bud, variation, seg, rows)
 
-        length = R * rng.uniform(0.8, 0.95) * (1.0 - 0.45 * bud)
-        root = v_add(centre, v_mul(u, R * 0.22))
-        droop = v_mul(axis, -length * 0.25 * age)
-        fpts = []
-        frad = []
-        for t, rr in zip(profile_t, profile_r):
-            fpts.append(v_add(v_add(root, v_mul(d, length * t)), v_mul(droop, t * t)))
-            flare = 1.0 - 0.5 * bud if t > 0.5 else 1.0
-            frad.append(fr * rr * flare * (1.0 - 0.15 * age))
-        mb.tube(fpts, frad, seg, MAT_FLOWER, age=age, variation=variation)
+
+def add_floret(mb, rng, p, root, d, axis, R, age, bud, variation, seg, rows):
+    """One pea-like floret: thin green calyx tube + flat petals
+    (banner on the upper side, two wings below)."""
+    length = R * rng.uniform(0.85, 1.0) * (1.0 - 0.5 * bud)
+    # "upper" side of the floret: away from the head's bottom
+    e = v_sub(axis, v_mul(d, v_dot(axis, d)))
+    if v_len(e) < 1e-4:
+        e = any_perpendicular(d)
+    e = v_norm(rotate_about_axis(v_norm(e), d, rng.uniform(-0.5, 0.5)))
+    side = v_norm(v_cross(d, e))
+    droop = v_mul(axis, -length * 0.3 * age)
+
+    def along(s):
+        return v_add(v_add(root, v_mul(d, length * s)), v_mul(droop, s * s))
+
+    # calyx: short, thin tube
+    lc = 0.32
+    cr = R * 0.05
+    cpts = [along(lc * k / 3) for k in range(4)]
+    mb.tube(cpts, [cr * 0.6, cr * 0.85, cr, cr * 1.1], seg, MAT_FLOWER,
+            cap_end=False, age=age, variation=variation, t_range=(0.0, 0.3))
+
+    base = cpts[-1]
+    lp = length * (1.0 - lc)
+    wb = R * 0.15 * (1.0 - 0.5 * bud) * (1.0 - 0.3 * age)
+    curve = (0.85 * (1.0 - bud) + 0.05) * (1.0 - 0.6 * age)
+    fold = 0.25 + 0.9 * bud + 0.5 * age
+
+    def petal(direction, bend_vec, plen, pwidth, pcurve, pfold, sv, offset):
+        centre, hw = [], []
+        for k in range(rows):
+            t = k / (rows - 1)
+            q = v_add(base, v_mul(direction, plen * t))
+            q = v_add(q, v_mul(bend_vec, plen * pcurve * t * t))
+            q = v_add(q, v_add(v_mul(droop, 0.5 * t * t), offset))
+            centre.append(q)
+            # oblong petal with a rounded tip
+            w = 0.45 + 0.55 * smoothstep(0.0, 0.45, t)
+            if t > 0.72:
+                w *= math.sqrt(max(0.0, 1.0 - ((t - 0.72) / 0.28) ** 2))
+            hw.append(pwidth * max(w, 0.02))
+        mb.ribbon(centre, sv, hw, pfold, MAT_FLOWER, cols=2, age=age,
+                  variation=variation, t_range=(0.3, 1.0))
+
+    # banner (standard): widest petal, curls back on the upper side
+    petal(d, e, lp, wb, curve, fold, side, v_mul(e, cr))
+    # wings: narrow, straighter, spread slightly to each side below the banner
+    for sgn in (-1.0, 1.0):
+        wdir = v_norm(v_add(d, v_add(v_mul(side, sgn * 0.22), v_mul(e, -0.12))))
+        sv = v_norm(v_cross(wdir, side if sgn > 0 else v_mul(side, -1.0)))
+        petal(wdir, v_mul(e, -1.0), lp * 0.8, wb * 0.6, curve * 0.3,
+              0.3 + 0.6 * bud, sv, v_mul(side, sgn * cr))
 
 
 def add_plant(mb, rng, p, origin):
