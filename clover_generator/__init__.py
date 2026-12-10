@@ -15,7 +15,7 @@ Per-vertex float attributes written to the mesh (usable in shaders):
 bl_info = {
     "name": "White Clover Generator (シロツメクサ)",
     "author": "A_life",
-    "version": (1, 0, 1),
+    "version": (1, 0, 2),
     "blender": (3, 0, 0),
     "location": "View3D > Sidebar (N) > Clover  /  Add > Mesh > シロツメクサ",
     "description": "シロツメクサ（白詰草）を手続き的に生成します",
@@ -762,8 +762,7 @@ if bpy is not None:
                 c.prop(self, key)
 
         def execute(self, context):
-            props = self.bl_rna.properties.keys()
-            params = {key: getattr(self, key) for key in DEFAULTS if key in props}
+            params = {key: getattr(self, key, DEFAULTS[key]) for key in DEFAULTS}
             mb = build_clover(params)
             me = create_mesh("WhiteClover", mb)
             if self.use_materials:
