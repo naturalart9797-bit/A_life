@@ -13,8 +13,8 @@
 bl_info = {
     "name": "Okera Generator (オケラ生成)",
     "author": "Claude",
-    "version": (1, 0, 0),
-    "blender": (3, 0, 0),
+    "version": (2, 0, 0),
+    "blender": (3, 4, 0),
     "location": "View3D > Add > Mesh > オケラ / サイドバー(N) > オケラ",
     "description": "キク科の多年草オケラ (Atractylodes japonica) を手続き的に生成します",
     "category": "Add Mesh",
@@ -32,15 +32,12 @@ UP = Vector((0.0, 0.0, 1.0))
 GOLDEN = math.radians(137.507764)
 
 # マテリアルスロットの並び
-MAT_STEM, MAT_LEAF, MAT_BRACT, MAT_INVOL, MAT_WHITE, MAT_PINK = range(6)
-MATERIALS = (
-    ("Okera_Stem", (0.20, 0.17, 0.08, 1.0), 0.6),
-    ("Okera_Leaf", (0.06, 0.17, 0.04, 1.0), 0.35),
-    ("Okera_Bract", (0.10, 0.22, 0.06, 1.0), 0.45),
-    ("Okera_Involucre", (0.22, 0.13, 0.10, 1.0), 0.5),
-    ("Okera_Floret_White", (0.88, 0.88, 0.82, 1.0), 0.55),
-    ("Okera_Floret_Pink", (0.88, 0.62, 0.70, 1.0), 0.55),
-)
+(MAT_STEM, MAT_LEAF, MAT_BRACT, MAT_INVOL,
+ MAT_MAGENTA, MAT_WHITE, MAT_PINK, MAT_STYLE_TIP) = range(8)
+MAT_NAMES = ("Okera_Stem", "Okera_Leaf", "Okera_Bract", "Okera_Involucre",
+             "Okera_Floret_Magenta", "Okera_Floret_White", "Okera_Floret_Pink",
+             "Okera_Style_Tip")
+MAT_VERSION = 2
 
 
 # ---------------------------------------------------------------------------
@@ -73,21 +70,38 @@ def frame_z(origin, z_axis):
     return m
 
 
-def shape_width(s, peak, power=0.8):
-    """0..1 の位置 s における葉幅 (0..1)。peak で最大幅になる。"""
+def _raw_width(s, peak, power, acum):
     s = min(max(s, 0.0), 1.0)
     a = math.log(0.5) / math.log(peak)
-    return math.sin(math.pi * (s ** a)) ** power
+    return (math.sin(math.pi * (s ** a)) ** power) * ((1.0 - s) ** acum if acum else 1.0)
+
+
+_norm_cache = {}
+
+
+def shape_width(s, peak, power=0.8, acum=0.0):
+    """0..1 の位置 s における葉幅 (0..1)。acum>0 で先端が尾状に尖る。"""
+    key = (peak, power, acum)
+    m = _norm_cache.get(key)
+    if m is None:
+        m = max(_raw_width(i / 200.0, peak, power, acum) for i in range(201)) or 1.0
+        _norm_cache[key] = m
+    return _raw_width(s, peak, power, acum) / m
 
 
 # ---------------------------------------------------------------------------
 # ジオメトリ部品
 # ---------------------------------------------------------------------------
 
-def new_face(bm, verts, mat):
+def new_face(bm, verts, mat, uvs=None):
     f = bm.faces.new(verts)
     f.material_index = mat
     f.smooth = True
+    if uvs is not None:
+        lay = bm.loops.layers.uv.active
+        if lay is not None:
+            for loop, uv in zip(f.loops, uvs):
+                loop[lay].uv = uv
     return f
 
 
@@ -129,7 +143,10 @@ def add_tube(bm, pts, radii, mat, sides=8, cap_start=True, cap_end=True):
         r0, r1 = rings[i], rings[i + 1]
         for k in range(sides):
             k2 = (k + 1) % sides
-            new_face(bm, (r0[k], r0[k2], r1[k2], r1[k]), mat)
+            u0, u1 = k / sides, (k + 1) / sides
+            v0, v1 = i / (n - 1), (i + 1) / (n - 1)
+            new_face(bm, (r0[k], r0[k2], r1[k2], r1[k]), mat,
+                     ((u0, v0), (u1, v0), (u1, v1), (u0, v1)))
     if cap_start:
         new_face(bm, list(reversed(rings[0])), mat)
     if cap_end:
@@ -138,10 +155,12 @@ def add_tube(bm, pts, radii, mat, sides=8, cap_start=True, cap_end=True):
 
 def add_blade(bm, M, L, W, mat, peak=0.45, power=0.8, teeth=0, spine=0.0,
               notch=0.0, fold=0.15, droop=0.0, rows=8, cols=2, base_w=0.05,
-              tooth_start=0.08, tooth_end=0.95):
+              tooth_start=0.08, tooth_end=0.95, acum=0.0, wave=0.0, wave_freq=3.0,
+              wave_phase=0.0, curl=0.0):
     """
     ローカル座標 (x=葉の長さ方向, y=幅, z=表面法線) で葉身を作り M で配置する。
     teeth > 0 のとき、葉縁に前向きの刺状鋸歯を作る（spine = 刺の長さ[m]）。
+    UV: u = 基部→先端 (0..1), v = 左縁→右縁 (0..1, 0.5 が中肋)。
     """
     srows = []
     if teeth > 0:
@@ -157,14 +176,18 @@ def add_blade(bm, M, L, W, mat, peak=0.45, power=0.8, teeth=0, spine=0.0,
     else:
         srows = [(k / rows, "n") for k in range(rows)]
 
-    def place(x, y, z):
-        z += fold * abs(y)
-        z -= droop * L * (x / L) ** 2
+    def place(x, y, s):
+        au = min(1.0, abs(y) / max(W, 1e-9))
+        z = fold * abs(y)
+        z += wave * W * au * au * math.sin(2 * math.pi * wave_freq * s + wave_phase + (1.3 if y > 0 else 0.0))
+        z -= droop * L * s * s
+        z -= curl * W * au ** 3
         return M @ Vector((x, y, z))
 
     vrows = []
+    uvrows = []
     for s, kind in srows:
-        w = W * max(shape_width(s, peak, power), base_w if s < 0.5 else 0.0)
+        w = W * max(shape_width(s, peak, power, acum), base_w if s < 0.5 else 0.0)
         out = fwd = 0.0
         if kind == "tip":
             out = spine
@@ -173,23 +196,27 @@ def add_blade(bm, M, L, W, mat, peak=0.45, power=0.8, teeth=0, spine=0.0,
             w *= (1.0 - notch)
         elif kind == "mid":
             w *= (1.0 - notch * 0.4)
-        row = []
+        row, uvr = [], []
         for c in range(-cols, cols + 1):
             u = c / cols
             au3 = abs(u) ** 3
             y = u * w + math.copysign(out * au3, u)
             x = s * L + fwd * au3
-            row.append(bm.verts.new(place(x, y, 0.0)))
+            row.append(bm.verts.new(place(x, y, s)))
+            uvr.append((min(1.0, x / L), 0.5 + 0.5 * u))
         vrows.append(row)
-    tip = bm.verts.new(place(L, 0.0, 0.0))
+        uvrows.append(uvr)
+    tip = bm.verts.new(place(L, 0.0, 1.0))
 
     for r in range(len(vrows) - 1):
         a, b = vrows[r], vrows[r + 1]
+        ua, ub = uvrows[r], uvrows[r + 1]
         for c in range(2 * cols):
-            new_face(bm, (a[c], b[c], b[c + 1], a[c + 1]), mat)
-    last = vrows[-1]
+            new_face(bm, (a[c], b[c], b[c + 1], a[c + 1]), mat,
+                     (ua[c], ub[c], ub[c + 1], ua[c + 1]))
+    last, ul = vrows[-1], uvrows[-1]
     for c in range(2 * cols):
-        new_face(bm, (last[c], tip, last[c + 1]), mat)
+        new_face(bm, (last[c], tip, last[c + 1]), mat, (ul[c], (1.0, 0.5), ul[c + 1]))
 
 
 # ---------------------------------------------------------------------------
@@ -214,12 +241,14 @@ def add_leaf(bm, M, size, n_lobes, p, rng):
         return max(3, int(round(p.teeth * length / (size * 0.75))))
 
     def blade(Mb, length, width, peak):
-        add_blade(bm, Mb, length, width, MAT_LEAF, peak=peak, teeth=teeth_for(length),
-                  spine=p.spine_length, notch=0.07, fold=0.28,
-                  droop=p.leaf_droop * 0.35, cols=2)
+        add_blade(bm, Mb, length, width, MAT_LEAF, peak=peak, power=0.75,
+                  teeth=teeth_for(length), spine=p.spine_length, notch=0.03,
+                  fold=0.22, droop=p.leaf_droop * 0.35, cols=3, acum=0.55,
+                  wave=0.07, wave_freq=rng.uniform(2.5, 4.0), wave_phase=rng.uniform(0, 6.3),
+                  curl=0.05)
 
     if compound:
-        blade(M2, size * 0.75 * rng.uniform(0.9, 1.1), size * 0.20, 0.42)
+        blade(M2, size * 0.75 * rng.uniform(0.9, 1.1), size * 0.24, 0.40)
         pairs = (n_lobes - 1) // 2
         for i in range(pairs):
             for side in (-1.0, 1.0):
@@ -228,106 +257,122 @@ def add_leaf(bm, M, size, n_lobes, p, rng):
                       @ Matrix.Rotation(ang, 4, "Z")
                       @ Matrix.Rotation(0.18 * side, 4, "X"))
                 k = 0.80 ** (i + 1)
-                blade(Mi, size * 0.70 * k * rng.uniform(0.9, 1.08), size * 0.18 * k, 0.45)
+                blade(Mi, size * 0.70 * k * rng.uniform(0.9, 1.08), size * 0.21 * k, 0.42)
     else:
-        blade(M2, size * 0.85 * rng.uniform(0.9, 1.1), size * 0.30, 0.38)
+        blade(M2, size * 0.85 * rng.uniform(0.9, 1.1), size * 0.36, 0.36)
 
 
 def add_head(bm, M, p, rng, floret_mat):
-    """M: 頭花の座標系 (z=頭花の軸)。"""
+    """M: 頭花の座標系 (z=頭花の軸)。hs = 総苞の高さ。"""
     hs = p.head_size * rng.uniform(0.9, 1.1)
-    R = hs * 0.45
+    R = hs * 0.42
     bud = p.stage == "BUD"
-    top_k = 0.72 if bud else 1.0
+    R3 = M.to_3x3()
 
-    def P(x, y, z):
-        return M @ Vector((x, y, z))
+    def P(v):
+        return M @ v
 
-    # --- 総苞（つぼ型の回転体） ---
-    seg, nrow = 14, 7
+    # --- 総苞（卵形の回転体） ---
+    seg, nrow = 16, 8
 
     def prof(f):
-        r = R * (0.35 + 0.65 * math.sin(math.pi / 2 * min(1.0, f / 0.65)))
-        if f > 0.65:
-            r *= 1.0 - (1.0 - top_k) * (f - 0.65) / 0.35
-        return r
+        return R * (0.45 + 0.55 * math.sin(math.pi * (0.1 + 0.8 * min(max(f, 0.0), 1.0))))
 
     rings = []
     for k in range(nrow + 1):
         f = k / nrow
         r, h = prof(f), hs * f
-        rings.append([bm.verts.new(P(r * math.cos(2 * math.pi * j / seg),
-                                     r * math.sin(2 * math.pi * j / seg), h)) for j in range(seg)])
+        rings.append([bm.verts.new(P(Vector((r * math.cos(2 * math.pi * j / seg),
+                                             r * math.sin(2 * math.pi * j / seg), h))))
+                      for j in range(seg)])
     for k in range(nrow):
         a, b = rings[k], rings[k + 1]
         for j in range(seg):
             j2 = (j + 1) % seg
-            new_face(bm, (a[j], a[j2], b[j2], b[j]), MAT_INVOL)
+            new_face(bm, (a[j], a[j2], b[j2], b[j]), MAT_INVOL,
+                     ((0.5, 0.3), (0.5, 0.3), (0.5, 0.3), (0.5, 0.3)))
     new_face(bm, list(reversed(rings[0])), MAT_INVOL)
     new_face(bm, rings[-1], MAT_INVOL)
 
-    # --- 瓦状に重なる総苞片 ---
-    scale_rows = 5
+    # --- 瓦状に重なる総苞片（先端が紫褐色） ---
+    scale_rows = 6
     for rrow in range(scale_rows):
-        f = 0.05 + 0.75 * rrow / (scale_rows - 1)
-        n = 10
+        f = 0.02 + 0.80 * rrow / (scale_rows - 1)
+        n = 12
         for j in range(n):
-            th = 2 * math.pi * (j + 0.5 * (rrow % 2)) / n + rng.uniform(-0.08, 0.08)
+            th = 2 * math.pi * (j + 0.5 * (rrow % 2)) / n + rng.uniform(-0.1, 0.1)
             radial = Vector((math.cos(th), math.sin(th), 0.0))
-            r0, r1 = prof(f), prof(min(1.0, f + 0.08))
+            r0, r1 = prof(f), prof(f + 0.08)
             tang = Vector((radial.x * (r1 - r0), radial.y * (r1 - r0), hs * 0.08))
-            org = P(*(radial * (r0 + hs * 0.02) + Vector((0, 0, hs * f)))[:])
-            xw = (M.to_3x3() @ tang).normalized()
-            zw = M.to_3x3() @ radial
-            Ms = frame_x(org, xw, zw)
-            ln = hs * (0.28 + 0.06 * rrow) * rng.uniform(0.9, 1.1)
-            add_blade(bm, Ms, ln, hs * 0.20, MAT_INVOL, peak=0.5, power=0.6,
-                      fold=0.05, droop=0.15, rows=4, cols=1)
+            org = P(radial * (r0 + hs * 0.015) + Vector((0, 0, hs * f)))
+            Ms = frame_x(org, R3 @ tang, R3 @ radial)
+            ln = hs * (0.26 + 0.05 * rrow) * rng.uniform(0.9, 1.1)
+            add_blade(bm, Ms, ln, hs * 0.22, MAT_INVOL, peak=0.45, power=0.6,
+                      fold=-0.25, droop=0.12, rows=5, cols=2, acum=0.3)
 
-    # --- 筒状花 ---
+    # --- 筒状花（球状に放射） ---
     n = p.floret_count
-    rt = prof(1.0) * 0.85
+    C = Vector((0.0, 0.0, hs * 0.72))
+    rb = prof(0.9) * 0.95
+    th_max = math.radians(35.0 if bud else 82.0)
+    cmin = math.cos(th_max)
     for i in range(n):
-        rr = rt * math.sqrt((i + 0.5) / n)
-        th = i * GOLDEN
-        radial = Vector((math.cos(th), math.sin(th), 0.0))
-        base = radial * rr + Vector((0.0, 0.0, hs * 0.93))
-        axis = (UP + radial * (rr / max(rt, 1e-6)) * (0.25 if bud else 0.6)).normalized()
-        fl = hs * (0.15 if bud else 0.55) * rng.uniform(0.85, 1.1)
-        tube = [base, base + axis * fl * 0.6, base + axis * fl]
-        rad = hs * 0.045
-        add_tube(bm, [M @ v for v in tube], [rad, rad * 0.85, rad * 1.25],
-                 floret_mat, sides=5, cap_start=False, cap_end=bud)
+        c = 1.0 - (1.0 - cmin) * (i + 0.5) / n
+        sn = math.sqrt(max(0.0, 1.0 - c * c))
+        ph = i * GOLDEN
+        d = Vector((sn * math.cos(ph), sn * math.sin(ph), c))
+        d = (d + Vector((rng.uniform(-1, 1), rng.uniform(-1, 1), rng.uniform(-1, 1))) * 0.08).normalized()
+        base = C + d * rb
+        dw = (R3 @ d).normalized()
+        lc = hs * (0.18 if bud else 0.40) * rng.uniform(0.9, 1.1)
+        r_t = hs * 0.05
+        throat = base + d * lc
+        add_tube(bm, [P(base), P(base + d * lc * 0.7), P(throat)],
+                 [r_t, r_t * 0.95, r_t * 1.45], floret_mat, sides=6, cap_start=False, cap_end=bud)
         if bud:
             continue
-        tip = M @ tube[-1]
-        ax_w = (M.to_3x3() @ axis).normalized()
-        perp0 = (M.to_3x3() @ radial)
-        perp0 = (perp0 - ax_w * perp0.dot(ax_w)).normalized()
-        perp1 = ax_w.cross(perp0)
-        spread = math.radians(rng.uniform(45, 65))
+        # 細い5裂片
+        perp0 = dw.orthogonal().normalized()
+        perp1 = dw.cross(perp0)
+        tipw = P(throat)
         for k in range(5):
-            a = 2 * math.pi * k / 5 + th
+            a = 2 * math.pi * k / 5 + rng.uniform(0, 1.2)
             pk = perp0 * math.cos(a) + perp1 * math.sin(a)
-            d = ax_w * math.cos(spread) + pk * math.sin(spread)
-            Ml = frame_x(tip, d, ax_w)
-            add_blade(bm, Ml, hs * 0.17, hs * 0.07, floret_mat, peak=0.4,
-                      fold=0.0, droop=-0.3, rows=3, cols=1)
+            sp = math.radians(rng.uniform(18, 32))
+            dl = dw * math.cos(sp) + pk * math.sin(sp)
+            add_blade(bm, frame_x(tipw - pk * r_t * 0.0, dl, pk), hs * 0.14, hs * 0.05,
+                      floret_mat, peak=0.3, power=0.6, fold=0.0, droop=0.0, rows=3, cols=1)
+        # 長く突き出す花柱（基部は花冠色、先端は淡色）
+        bend = Vector((rng.uniform(-1, 1), rng.uniform(-1, 1), rng.uniform(-1, 1))) * 0.12
+        ls = hs * p.style_length * rng.uniform(0.75, 1.2)
+        s0 = throat - d * lc * 0.3
+        sd = (d + bend).normalized()
+        s1 = throat + sd * ls * 0.70
+        s2 = throat + sd * ls
+        rs = hs * 0.014
+        add_tube(bm, [P(s0), P(throat), P(s1)], [rs, rs, rs * 0.95], floret_mat,
+                 sides=4, cap_start=False, cap_end=False)
+        add_tube(bm, [P(s1), P(s1 + sd * ls * 0.15), P(s2)], [rs * 0.95, rs * 1.15, rs * 0.6],
+                 MAT_STYLE_TIP, sides=4, cap_start=False, cap_end=True)
 
-    # --- 魚の骨状に羽裂した苞葉 ---
+    # --- 魚の骨状に羽裂した苞葉（星形に開く） ---
     nb = p.bract_count
     for i in range(nb):
         inner = i % 2 == 0
-        th = 2 * math.pi * i / nb + rng.uniform(-0.15, 0.15)
+        th = 2 * math.pi * i / nb + rng.uniform(-0.2, 0.2)
         radial = Vector((math.cos(th), math.sin(th), 0.0))
-        tilt = math.radians((14.0 if inner else 26.0) + rng.uniform(-5, 5))
+        tilt = math.radians((p.bract_spread * 0.6 if inner else p.bract_spread) + rng.uniform(-8, 8))
         d = UP * math.cos(tilt) + radial * math.sin(tilt)
-        org = P(*(radial * R * (0.55 if inner else 0.7) + Vector((0.0, 0.0, hs * 0.02)))[:])
-        Mb = frame_x(org, M.to_3x3() @ d, M.to_3x3() @ radial)
-        ln = hs * p.bract_length * (1.0 if inner else 0.88) * rng.uniform(0.9, 1.1)
-        add_blade(bm, Mb, ln, hs * 0.05, MAT_BRACT, peak=0.25, power=0.5,
-                  teeth=rng.randint(6, 8), spine=hs * 0.30, notch=0.0,
-                  fold=0.2, droop=-0.06, cols=2, tooth_start=0.15, tooth_end=0.9)
+        org = P(radial * R * 0.55 + Vector((0.0, 0.0, hs * 0.08)))
+        dw = R3 @ d
+        upw = R3 @ (UP - d * UP.dot(d))
+        zh = upw.normalized().lerp((R3 @ radial), rng.uniform(0.0, 0.35))
+        Mb = frame_x(org, dw, zh)
+        ln = hs * p.bract_length * (0.85 if inner else 1.0) * rng.uniform(0.85, 1.1)
+        add_blade(bm, Mb, ln, hs * 0.06, MAT_BRACT, peak=0.2, power=0.5,
+                  teeth=rng.randint(9, 12), spine=hs * 0.34, notch=0.0,
+                  fold=0.25, droop=rng.uniform(-0.06, 0.08), cols=2,
+                  tooth_start=0.12, tooth_end=0.9)
 
 
 # ---------------------------------------------------------------------------
@@ -337,6 +382,7 @@ def add_head(bm, M, p, rng, floret_mat):
 def build_okera(p):
     rng = random.Random(p.seed)
     bm = bmesh.new()
+    bm.loops.layers.uv.new("UVMap")
     H = p.height
     sc = H / 0.6
 
@@ -366,11 +412,10 @@ def build_okera(p):
         return pos, tan, rad
 
     def floret_mat():
-        if p.flower_color == "WHITE":
-            return MAT_WHITE
-        if p.flower_color == "PINK":
-            return MAT_PINK
-        return MAT_PINK if rng.random() < 0.4 else MAT_WHITE
+        fixed = {"MAGENTA": MAT_MAGENTA, "WHITE": MAT_WHITE, "PINK": MAT_PINK}
+        if p.flower_color in fixed:
+            return fixed[p.flower_color]
+        return rng.choice((MAT_MAGENTA, MAT_WHITE, MAT_PINK))
 
     bs = p.branch_start
     az = rng.uniform(0, 2 * math.pi)
@@ -407,7 +452,7 @@ def build_okera(p):
         h = Vector((math.cos(az), math.sin(az), 0.0))
         ang = math.radians(p.branch_angle + rng.uniform(-8, 8))
         d0 = h * math.sin(ang) + UP * math.cos(ang)
-        blen = H * (0.34 - 0.20 * (j / max(nbr, 1))) * rng.uniform(0.85, 1.1)
+        blen = H * (0.24 - 0.13 * (j / max(nbr, 1))) * rng.uniform(0.85, 1.1)
         K = 10
         pts = [pos.copy()]
         cur = pos.copy()
@@ -424,12 +469,12 @@ def build_okera(p):
         Ml = frame_x(pos + h * rad, h * math.sin(ang + 0.35) + UP * math.cos(ang + 0.35), UP)
         add_leaf(bm, Ml, p.leaf_size * sc * rng.uniform(0.35, 0.5), 1, p, rng)
         # 枝の途中の葉
-        if rng.random() < 0.6:
-            mid = pts[K // 2]
+        if rng.random() < 0.85:
+            mid = pts[int(K * 0.7)]
             az2 = az + rng.uniform(1.5, 2.5)
             h2 = Vector((math.cos(az2), math.sin(az2), 0.0))
             Mm = frame_x(mid, h2 * 0.8 + UP * 0.6, UP)
-            add_leaf(bm, Mm, p.leaf_size * sc * rng.uniform(0.25, 0.35), 1, p, rng)
+            add_leaf(bm, Mm, p.leaf_size * sc * rng.uniform(0.35, 0.5), 1, p, rng)
 
     for pos, axis in tips:
         add_head(bm, frame_z(pos, axis), p, rng, floret_mat())
@@ -437,19 +482,154 @@ def build_okera(p):
     return bm
 
 
+def _mix_rgb(nt, fac, a, b):
+    """色のミックス (ShaderNodeMix / 旧 MixRGB 両対応)。a, b は出力ソケットか RGBA。"""
+    try:
+        n = nt.nodes.new("ShaderNodeMix")
+        n.data_type = "RGBA"
+        ins = (n.inputs[0], n.inputs[6], n.inputs[7])
+        out = n.outputs[2]
+    except Exception:
+        n = nt.nodes.new("ShaderNodeMixRGB")
+        ins = (n.inputs[0], n.inputs[1], n.inputs[2])
+        out = n.outputs[0]
+    for sock, val in zip(ins, (fac, a, b)):
+        if isinstance(val, bpy.types.NodeSocket):
+            nt.links.new(val, sock)
+        else:
+            sock.default_value = val
+    return out
+
+
+def _math(nt, op, a, b=None, c=None):
+    n = nt.nodes.new("ShaderNodeMath")
+    n.operation = op
+    for sock, val in zip(n.inputs, (a, b, c)):
+        if val is None:
+            continue
+        if isinstance(val, bpy.types.NodeSocket):
+            nt.links.new(val, sock)
+        else:
+            sock.default_value = val
+    return n.outputs[0]
+
+
+def _maprange(nt, val, f0, f1, t0, t1):
+    n = nt.nodes.new("ShaderNodeMapRange")
+    n.clamp = True
+    nt.links.new(val, n.inputs[0])
+    n.inputs[1].default_value = f0
+    n.inputs[2].default_value = f1
+    n.inputs[3].default_value = t0
+    n.inputs[4].default_value = t1
+    return n.outputs[0]
+
+
+def _finish(nt, color, rough, translucency, normal=None):
+    """Principled + Translucent をミックスして出力に接続。"""
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    tr = nt.nodes.new("ShaderNodeBsdfTranslucent")
+    mix = nt.nodes.new("ShaderNodeMixShader")
+    for sock in (bsdf.inputs["Base Color"], tr.inputs["Color"]):
+        if isinstance(color, bpy.types.NodeSocket):
+            nt.links.new(color, sock)
+        else:
+            sock.default_value = color
+    bsdf.inputs["Roughness"].default_value = rough
+    if normal is not None:
+        nt.links.new(normal, bsdf.inputs["Normal"])
+        nt.links.new(normal, tr.inputs["Normal"])
+    mix.inputs[0].default_value = translucency
+    nt.links.new(bsdf.outputs[0], mix.inputs[1])
+    nt.links.new(tr.outputs[0], mix.inputs[2])
+    nt.links.new(mix.outputs[0], out.inputs["Surface"])
+
+
+def _uv_sep(nt):
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+    sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+    nt.links.new(tc.outputs["UV"], sep.inputs[0])
+    return sep.outputs[0], sep.outputs[1], tc
+
+
+def _noise(nt, tc, scale, detail=4.0):
+    n = nt.nodes.new("ShaderNodeTexNoise")
+    nt.links.new(tc.outputs["Object"], n.inputs["Vector"])
+    n.inputs["Scale"].default_value = scale
+    n.inputs["Detail"].default_value = detail
+    return n.outputs[0]
+
+
+def _build_leaf(nt, dark, light, vein_freq, translucency):
+    """UV から中肋・側脈を作り、色と凹凸に使う。"""
+    s, v, tc = _uv_sep(nt)
+    d = _math(nt, "ABSOLUTE", _math(nt, "MULTIPLY", _math(nt, "SUBTRACT", v, 0.5), 2.0))
+    midrib = _maprange(nt, d, 0.0, 0.06, 1.0, 0.0)
+    phase = _math(nt, "SUBTRACT", _math(nt, "MULTIPLY", s, vein_freq), _math(nt, "MULTIPLY", d, 1.1))
+    lat = _math(nt, "SINE", _math(nt, "MULTIPLY", phase, 2 * math.pi))
+    lat = _math(nt, "POWER", _math(nt, "MULTIPLY_ADD", lat, 0.5, 0.5), 18.0)
+    lat = _math(nt, "MULTIPLY", lat, _maprange(nt, d, 0.05, 0.95, 0.45, 0.0))
+    vein = _math(nt, "MAXIMUM", midrib, lat)
+    noise = _noise(nt, tc, 60.0)
+    base = _mix_rgb(nt, _maprange(nt, noise, 0.35, 0.65, 0.0, 0.35), dark,
+                    tuple(dark[i] * 0.7 + light[i] * 0.3 for i in range(3)) + (1.0,))
+    col = _mix_rgb(nt, _math(nt, "MULTIPLY", vein, 0.45), base, light)
+    bump = nt.nodes.new("ShaderNodeBump")
+    bump.invert = True
+    bump.inputs["Strength"].default_value = 0.35
+    bump.inputs["Distance"].default_value = 0.0008
+    nt.links.new(vein, bump.inputs["Height"])
+    _finish(nt, col, 0.32, translucency, bump.outputs[0])
+
+
+def _build_involucre(nt):
+    s, v, tc = _uv_sep(nt)
+    tipmask = _maprange(nt, s, 0.55, 1.0, 0.0, 1.0)
+    col = _mix_rgb(nt, tipmask, (0.10, 0.20, 0.05, 1.0), (0.22, 0.08, 0.12, 1.0))
+    _finish(nt, col, 0.45, 0.15)
+
+
+def _build_stem(nt):
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+    noise = _noise(nt, tc, 40.0)
+    col = _mix_rgb(nt, noise, (0.10, 0.16, 0.05, 1.0), (0.22, 0.14, 0.10, 1.0))
+    _finish(nt, col, 0.5, 0.05)
+
+
+def _build_flat(color, rough, trans):
+    def f(nt):
+        _finish(nt, color, rough, trans)
+    return f
+
+
+MAT_BUILDERS = (
+    (_build_stem, (0.14, 0.16, 0.06, 1.0)),
+    (lambda nt: _build_leaf(nt, (0.035, 0.11, 0.02, 1.0), (0.16, 0.30, 0.06, 1.0), 9.0, 0.25),
+     (0.05, 0.14, 0.03, 1.0)),
+    (lambda nt: _build_leaf(nt, (0.06, 0.18, 0.03, 1.0), (0.18, 0.34, 0.08, 1.0), 4.0, 0.3),
+     (0.08, 0.2, 0.04, 1.0)),
+    (_build_involucre, (0.12, 0.18, 0.05, 1.0)),
+    (_build_flat((0.42, 0.02, 0.20, 1.0), 0.5, 0.35), (0.42, 0.02, 0.20, 1.0)),
+    (_build_flat((0.85, 0.85, 0.80, 1.0), 0.55, 0.35), (0.85, 0.85, 0.80, 1.0)),
+    (_build_flat((0.85, 0.50, 0.62, 1.0), 0.55, 0.35), (0.85, 0.50, 0.62, 1.0)),
+    (_build_flat((0.90, 0.78, 0.86, 1.0), 0.5, 0.3), (0.90, 0.78, 0.86, 1.0)),
+)
+
+
 def ensure_materials():
     mats = []
-    for name, col, rough in MATERIALS:
+    for name, (builder, viewport) in zip(MAT_NAMES, MAT_BUILDERS):
         m = bpy.data.materials.get(name)
         if m is None:
             m = bpy.data.materials.new(name)
+        if m.get("okera_ver") != MAT_VERSION:
             m.use_nodes = True
-            bsdf = m.node_tree.nodes.get("Principled BSDF")
-            if bsdf is not None:
-                bsdf.inputs["Base Color"].default_value = col
-                bsdf.inputs["Roughness"].default_value = rough
-            m.diffuse_color = col
-            m.roughness = rough
+            nt = m.node_tree
+            nt.nodes.clear()
+            builder(nt)
+            m.diffuse_color = viewport
+            m["okera_ver"] = MAT_VERSION
         mats.append(m)
     return mats
 
@@ -474,8 +654,8 @@ class OKERA_OT_generate(bpy.types.Operator):
     compound_ratio: FloatProperty(name="裂ける葉の割合", description="下から何割の葉を3〜5裂させるか",
                                   default=0.6, min=0.0, max=1.0, subtype="FACTOR")
     max_lobes: IntProperty(name="最大裂片数", default=5, min=3, max=5, step=2)
-    teeth: IntProperty(name="鋸歯の数", default=22, min=0, max=40)
-    spine_length: FloatProperty(name="刺の長さ", default=0.0012, min=0.0, max=0.01, unit="LENGTH",
+    teeth: IntProperty(name="鋸歯の数", default=34, min=0, max=40)
+    spine_length: FloatProperty(name="刺の長さ", default=0.0009, min=0.0, max=0.01, unit="LENGTH",
                                 precision=4)
     leaf_droop: FloatProperty(name="葉の垂れ", default=0.3, min=-0.5, max=1.5)
 
@@ -485,13 +665,16 @@ class OKERA_OT_generate(bpy.types.Operator):
 
     stage: EnumProperty(name="状態", items=(("BLOOM", "開花", "筒状花が開いた状態"),
                                             ("BUD", "つぼみ", "総苞が閉じた状態")), default="BLOOM")
-    flower_color: EnumProperty(name="花色", items=(("WHITE", "白", ""), ("PINK", "淡紅色", ""),
-                                                  ("MIXED", "混在", "")), default="WHITE")
-    head_size: FloatProperty(name="頭花の大きさ", default=0.015, min=0.005, max=0.06, unit="LENGTH",
-                             precision=4)
-    floret_count: IntProperty(name="筒状花の数", default=36, min=5, max=150)
-    bract_count: IntProperty(name="苞葉の数", default=8, min=0, max=20)
-    bract_length: FloatProperty(name="苞葉の長さ", default=1.25, min=0.5, max=2.5)
+    flower_color: EnumProperty(name="花色", items=(("MAGENTA", "紅紫", ""), ("WHITE", "白", ""),
+                                                  ("PINK", "淡紅色", ""), ("MIXED", "混在", "")),
+                               default="MAGENTA")
+    head_size: FloatProperty(name="頭花の大きさ", description="総苞の高さ", default=0.016,
+                             min=0.005, max=0.06, unit="LENGTH", precision=4)
+    floret_count: IntProperty(name="筒状花の数", default=110, min=5, max=200)
+    style_length: FloatProperty(name="花柱の長さ", default=0.5, min=0.0, max=1.5)
+    bract_count: IntProperty(name="苞葉の数", default=12, min=0, max=24)
+    bract_length: FloatProperty(name="苞葉の長さ", default=1.9, min=0.5, max=3.5)
+    bract_spread: FloatProperty(name="苞葉の開き(度)", default=62.0, min=5.0, max=95.0)
 
     shade_smooth: BoolProperty(name="スムーズシェード", default=True)
 
@@ -507,7 +690,8 @@ class OKERA_OT_generate(bpy.types.Operator):
         for k in ("leaf_count", "leaf_size", "compound_ratio", "max_lobes", "teeth", "spine_length", "leaf_droop"):
             box.prop(self, k)
         box = lay.box(); box.label(text="頭花")
-        for k in ("stage", "flower_color", "head_size", "floret_count", "bract_count", "bract_length"):
+        for k in ("stage", "flower_color", "head_size", "floret_count", "style_length",
+                  "bract_count", "bract_length", "bract_spread"):
             box.prop(self, k)
         lay.prop(self, "shade_smooth")
 
