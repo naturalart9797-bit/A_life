@@ -13,7 +13,7 @@
 bl_info = {
     "name": "Okera Generator (オケラ生成)",
     "author": "Claude",
-    "version": (2, 2, 1),
+    "version": (2, 2, 2),
     "blender": (3, 4, 0),
     "location": "View3D > Add > Mesh > オケラ / サイドバー(N) > オケラ",
     "description": "キク科の多年草オケラ (Atractylodes japonica) を手続き的に生成します",
@@ -584,6 +584,10 @@ class OKERA_OT_generate(bpy.types.Operator):
     bract_spread: FloatProperty(name="苞葉の開き(度)", default=62.0, min=5.0, max=95.0)
 
     shade_smooth: BoolProperty(name="スムーズシェード", default=True)
+    show_colors: BoolProperty(
+        name="ソリッド表示で色を見る",
+        description="3Dビューがソリッド表示のとき、カラーを「属性」に切り替えて花や葉の色を表示する",
+        default=True)
 
     def draw(self, context):
         lay = self.layout
@@ -601,6 +605,7 @@ class OKERA_OT_generate(bpy.types.Operator):
                   "bract_count", "bract_length", "bract_spread"):
             box.prop(self, k)
         lay.prop(self, "shade_smooth")
+        lay.prop(self, "show_colors")
 
     def execute(self, context):
         bm = build_okera(self)
@@ -617,6 +622,13 @@ class OKERA_OT_generate(bpy.types.Operator):
             attrs.active_color = attrs[COLOR_ATTR]
             if hasattr(attrs, "render_color_index"):
                 attrs.render_color_index = attrs.find(COLOR_ATTR)
+
+        if self.show_colors and context.screen is not None:
+            for area in context.screen.areas:
+                if area.type == "VIEW_3D":
+                    shading = area.spaces.active.shading
+                    if shading.type == "SOLID":
+                        shading.color_type = "VERTEX"  # UI 表示名は「属性」
 
         obj = bpy.data.objects.new("Okera", me)
         context.collection.objects.link(obj)
