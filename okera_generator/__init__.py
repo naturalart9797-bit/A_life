@@ -13,7 +13,7 @@
 bl_info = {
     "name": "Okera Generator (オケラ生成)",
     "author": "Claude",
-    "version": (3, 2, 0),
+    "version": (3, 3, 0),
     "blender": (3, 4, 0),
     "location": "View3D > Add > Mesh > オケラ / サイドバー(N) > オケラ",
     "description": "キク科の多年草オケラ (Atractylodes japonica) を手続き的に生成します",
@@ -312,10 +312,10 @@ def add_bract(bm, M, length, hs, rng, irr=1.0):
     """
     R3 = M.to_3x3()
     nseg = 18
-    pitch_c = rng.uniform(-0.75, 0.15)          # 弧（負で外へ垂れる）
-    yaw_c = rng.uniform(-0.3, 0.3) * (0.5 + irr * 0.5)
+    pitch_c = rng.uniform(-1.4, -0.35)          # 弧（負で外へ垂れる）
+    yaw_c = rng.uniform(-0.5, 0.5) * (0.5 + irr * 0.5)
     roll_c = rng.uniform(-0.4, 0.4) * irr
-    wr0 = hs * rng.uniform(0.045, 0.06)
+    wr0 = hs * rng.uniform(0.035, 0.05)
 
     # 中軸の曲線とフレーム
     P, T, N = [], [], []
@@ -323,7 +323,7 @@ def add_bract(bm, M, length, hs, rng, irr=1.0):
     nrm = Vector((0.0, 0.0, 1.0))
     for i in range(nseg + 1):
         t = i / nseg
-        pitch = pitch_c * t ** 1.4 + 0.08 * irr * math.sin(t * 7.0 + yaw_c * 9)
+        pitch = pitch_c * t ** 1.3 + 0.15 * irr * math.sin(t * 5.0 + yaw_c * 9)
         yaw = yaw_c * t
         d = Vector((math.cos(pitch) * math.cos(yaw), math.cos(pitch) * math.sin(yaw), math.sin(pitch)))
         if i > 0:
@@ -364,17 +364,17 @@ def add_bract(bm, M, length, hs, rng, irr=1.0):
             p, tt, nn, ss, w = frame_at(t)
             prof = 0.35 + 0.65 * math.sin(math.pi * min(1.0, (t - 0.03) / 0.92))
             ll = hs * 0.33 * prof * rng.uniform(0.7, 1.25)
-            th0 = math.radians(rng.uniform(55, 80))
-            th1 = math.radians(rng.uniform(8, 25))
-            lift = math.radians(rng.uniform(10, 40))
-            bend = rng.uniform(-0.15, 0.15) * irr
-            wb = ll * rng.uniform(0.2, 0.3)
+            th0 = math.radians(rng.uniform(70, 95))
+            th1 = math.radians(rng.uniform(0, 15))
+            lift = math.radians(rng.uniform(20, 60))
+            bend = rng.uniform(-0.3, 0.3) * irr
+            wb = ll * rng.uniform(0.12, 0.18)
             m = 7
             cs, sds, ws, us = [], [], [], []
             q = p + ss * side * w * 0.6
             for k in range(m + 1):
                 f = k / m
-                th = th0 + (th1 - th0) * f ** 0.8 + bend * f
+                th = th0 + (th1 - th0) * f ** 0.6 + bend * math.sin(math.pi * f)
                 el = lift * f ** 1.5
                 d = (tt * math.cos(th) + ss * side * math.sin(th)) * math.cos(el) + nn * math.sin(el)
                 if k > 0:
@@ -436,7 +436,7 @@ def add_leaf(bm, M, size, n_lobes, p, rng):
         blade(M2, size * 0.85 * rng.uniform(0.9, 1.1), size * 0.19, 0.40)
 
 
-def add_head(bm, M, p, rng, floret_mat):
+def add_head(bm, M, p, rng, floret_mat, ped_r=0.001):
     """M: 頭花の座標系 (z=頭花の軸)。hs = 総苞の高さ。"""
     hs = p.head_size * rng.uniform(0.9, 1.1)
     R = hs * 0.42
@@ -447,14 +447,21 @@ def add_head(bm, M, p, rng, floret_mat):
         return M @ v
 
     # --- 総苞（卵形の回転体） ---
-    seg, nrow = 16, 8
+    seg, nrow = 20, 14
+    F0 = -0.28   # 総苞の下に、花柄から丸くふくらむ「首」を作る
+
+    def body(f):
+        return R * (0.45 + 0.55 * math.sin(math.pi * (0.1 + 0.8 * min(max(f, 0.0), 1.0))))
 
     def prof(f):
-        return R * (0.45 + 0.55 * math.sin(math.pi * (0.1 + 0.8 * min(max(f, 0.0), 1.0))))
+        # F0 で花柄の太さ → 0.1 付近で総苞の太さへ、凸に丸くつなぐ
+        g = min(1.0, max(0.0, (f - F0) / (0.12 - F0)))
+        g = math.sin(0.5 * math.pi * g) ** 0.8
+        return ped_r * 1.05 + (body(f) - ped_r * 1.05) * g
 
     rings = []
     for k in range(nrow + 1):
-        f = k / nrow
+        f = F0 + (1.0 - F0) * k / nrow
         r, h = prof(f), hs * f
         rings.append([bm.verts.new(P(Vector((r * math.cos(2 * math.pi * j / seg),
                                              r * math.sin(2 * math.pi * j / seg), h))))
@@ -463,16 +470,15 @@ def add_head(bm, M, p, rng, floret_mat):
         a, b = rings[k], rings[k + 1]
         for j in range(seg):
             j2 = (j + 1) % seg
-            fa, fb = 0.45 * k / nrow, 0.45 * (k + 1) / nrow
+            fa, fb = 0.40 * k / nrow, 0.40 * (k + 1) / nrow
             new_face(bm, (a[j], a[j2], b[j2], b[j]), MAT_INVOL,
                      ((fa, 0.5), (fa, 0.5), (fb, 0.5), (fb, 0.5)))
-    new_face(bm, list(reversed(rings[0])), MAT_INVOL)
     new_face(bm, rings[-1], MAT_INVOL)
 
     # --- 瓦状に重なる総苞片（先端が紫褐色） ---
     scale_rows = 6
     for rrow in range(scale_rows):
-        f = 0.02 + 0.80 * rrow / (scale_rows - 1)
+        f = -0.05 + 0.85 * rrow / (scale_rows - 1)
         n = 12
         for j in range(n):
             th = 2 * math.pi * (j + 0.5 * (rrow % 2)) / n + rng.uniform(-0.1, 0.1)
@@ -542,13 +548,33 @@ def add_head(bm, M, p, rng, floret_mat):
         radial = Vector((math.cos(th), math.sin(th), 0.0))
         tilt = math.radians((p.bract_spread * 0.6 if inner else p.bract_spread) + rng.uniform(-8, 8))
         d = UP * math.cos(tilt) + radial * math.sin(tilt)
-        org = P(radial * R * 0.55 + Vector((0.0, 0.0, hs * 0.08)))
+        fo = rng.uniform(-0.12, 0.02)
+        org = P(radial * prof(fo) * 0.9 + Vector((0.0, 0.0, hs * fo)))
         dw = R3 @ d
         upw = R3 @ (UP - d * UP.dot(d))
         zh = upw.normalized().lerp((R3 @ radial), rng.uniform(0.0, 0.35))
         Mb = frame_x(org, dw, zh)
         ln = hs * p.bract_length * (0.85 if inner else 1.0) * rng.uniform(0.85, 1.1)
         add_bract(bm, Mb, ln, hs, rng, irr=max(0.3, p.leaf_irregularity))
+
+
+def add_head_leaves(bm, M, ped_r, p, rng, sc):
+    """頭花のすぐ下に付く葉（花柄の付け根を包んで隠す）。"""
+    n = p.head_leaves
+    if n <= 0:
+        return
+    R3 = M.to_3x3()
+    az0 = rng.uniform(0, 2 * math.pi)
+    for i in range(n):
+        az = az0 + 2 * math.pi * i / n + rng.uniform(-0.4, 0.4)
+        radial = Vector((math.cos(az), math.sin(az), 0.0))
+        h = -p.head_size * rng.uniform(0.3, 0.9)
+        org = M @ (radial * ped_r + Vector((0.0, 0.0, h)))
+        elev = math.radians(rng.uniform(35, 60))
+        d = R3 @ (radial * math.sin(elev) + UP * math.cos(elev))
+        Ml = frame_x(org, d, R3 @ UP)
+        size = p.leaf_size * sc * rng.uniform(0.32, 0.48)
+        add_leaf(bm, Ml, size, 1, p, rng)
 
 
 # ---------------------------------------------------------------------------
@@ -574,8 +600,8 @@ def build_okera(p):
                       math.sin(t * 4.0 + ph[2]) + 0.5 * math.sin(t * 9.0 + ph[3]), 0.0))
         off = lean_dir * math.sin(p.stem_lean) * H * t * t + wob * H * 0.012 * t
         stem.append(Vector((0.0, 0.0, H * t)) + off)
-    r0 = 0.0045 * sc * p.stem_thickness
-    stem_r = [r0 * (1.0 - 0.6 * (i / (N - 1))) for i in range(N)]
+    r0 = 0.0026 * sc * p.stem_thickness
+    stem_r = [r0 * (1.0 - 0.62 * (i / (N - 1)) ** 0.8) for i in range(N)]
     add_tube(bm, stem, stem_r, MAT_STEM, sides=8)
 
     def sample(t):
@@ -614,8 +640,8 @@ def build_okera(p):
 
     # --- 枝と頭花 ---
     tips = []
-    top_pos, top_tan, _ = sample(1.0)
-    tips.append((top_pos, (top_tan + UP).normalized()))
+    top_pos, top_tan, top_r = sample(1.0)
+    tips.append((top_pos, (top_tan + UP).normalized(), top_r))
 
     nbr = p.branch_count
     for j in range(nbr):
@@ -634,9 +660,9 @@ def build_okera(p):
             dk = (d0 * (1.0 - 0.75 * f) + UP * 0.75 * f).normalized()
             cur = cur + dk * blen / K
             pts.append(cur.copy())
-        br = rad * 0.65
-        add_tube(bm, pts, [br * (1.0 - 0.45 * k / K) for k in range(K + 1)], MAT_STEM, sides=6)
-        tips.append((pts[-1], (pts[-1] - pts[-2]).normalized().lerp(UP, 0.4).normalized()))
+        br = rad * 0.7
+        add_tube(bm, pts, [br * (1.0 - 0.3 * k / K) for k in range(K + 1)], MAT_STEM, sides=8)
+        tips.append((pts[-1], (pts[-1] - pts[-2]).normalized().lerp(UP, 0.4).normalized(), br * 0.7))
 
         # 枝を抱く小さな葉
         Ml = frame_x(pos + h * rad, h * math.sin(ang + 0.35) + UP * math.cos(ang + 0.35), UP)
@@ -649,8 +675,10 @@ def build_okera(p):
             Mm = frame_x(mid, h2 * 0.8 + UP * 0.6, UP)
             add_leaf(bm, Mm, p.leaf_size * sc * rng.uniform(0.35, 0.5), 1, p, rng)
 
-    for pos, axis in tips:
-        add_head(bm, frame_z(pos, axis), p, rng, floret_mat())
+    for pos, axis, ped_r in tips:
+        Mh = frame_z(pos, axis)
+        add_head(bm, Mh, p, rng, floret_mat(), ped_r)
+        add_head_leaves(bm, Mh, ped_r, p, rng, sc)
 
     return bm
 
@@ -802,6 +830,8 @@ class OKERA_OT_generate(bpy.types.Operator):
     bract_count: IntProperty(name="苞葉の数", default=12, min=0, max=24)
     bract_length: FloatProperty(name="苞葉の長さ", default=1.9, min=0.5, max=3.5)
     bract_spread: FloatProperty(name="苞葉の開き(度)", default=62.0, min=5.0, max=95.0)
+    head_leaves: IntProperty(name="頭花の下の葉", description="頭花のすぐ下に付き、付け根を包む葉の数",
+                             default=2, min=0, max=5)
 
     shade_smooth: BoolProperty(name="スムーズシェード", default=True)
 
@@ -819,7 +849,7 @@ class OKERA_OT_generate(bpy.types.Operator):
             box.prop(self, k)
         box = lay.box(); box.label(text="頭花")
         for k in ("stage", "flower_color", "head_size", "floret_count", "style_length",
-                  "bract_count", "bract_length", "bract_spread"):
+                  "bract_count", "bract_length", "bract_spread", "head_leaves"):
             box.prop(self, k)
         lay.prop(self, "shade_smooth")
 
