@@ -3,15 +3,15 @@
 
 Geometry is produced by the pure-Python ``build_clover`` function (no bpy
 needed), and turned into a single mesh object with ONE material
-("Clover").  All colours (leaf green, white leaf mark, stems, white / pink
-florets, withered brown florets) are baked into the colour attribute "Col",
-which the material reads with a single Color Attribute node.
+("Clover": Image Texture -> Principled BSDF).  All colours live in one small
+palette image ("Clover_Palette", packed into the .blend); the mesh UVs point
+each part to its colour in that image.
 """
 
 bl_info = {
     "name": "White Clover Generator (シロツメクサ)",
     "author": "A_life",
-    "version": (1, 2, 0),
+    "version": (1, 3, 0),
     "blender": (3, 0, 0),
     "location": "View3D > Sidebar (N) > Clover  /  Add > Mesh > シロツメクサ",
     "description": "シロツメクサ（白詰草）を手続き的に生成します",
@@ -588,58 +588,121 @@ def _mix3(a, b, t):
             a[2] + (b[2] - a[2]) * t)
 
 
-def vertex_colors(mb):
-    """Bake every colour into one per-vertex RGBA list (linear)."""
+# --- palette texture -------------------------------------------------------
+# One small image holds every colour of the plant.  Each part's UVs point
+# into its own region of the image, so one material with one Image Texture
+# node colours everything (no colour attributes involved).
+#
+#   rows  0- 7 : stem     u = variation
+#   rows  8-31 : leaf     u = variation, v = white leaf mark
+#   rows 32-63 : flower   u = base -> tip, v = withered amount
+
+PALETTE_SIZE = 64
+PALETTE_REGIONS = {MAT_STEM: (0, 8), MAT_LEAF: (8, 32), MAT_FLOWER: (32, 64)}
+
+
+def part_color(mat, u, v):
+    """Linear RGB of a part at local palette coordinate (u, v) in 0..1."""
+    if mat == MAT_LEAF:
+        return _mix3(_mix3(LEAF_DARK, LEAF_LIGHT, u), LEAF_MARK, v)
+    if mat == MAT_FLOWER:
+        pink = 0.35 * (1.0 - smoothstep(0.45, 0.95, u))
+        petal = _mix3(PETAL_WHITE, PETAL_PINK, pink)
+        fresh = _mix3(CALYX, petal, smoothstep(0.3, 0.45, u))
+        return _mix3(fresh, WITHERED, v)
+    return _mix3(STEM_A, STEM_B, u)
+
+
+def _palette_uv(mat, u, v):
+    n = PALETTE_SIZE
+    r0, r1 = PALETTE_REGIONS[mat]
+    u = min(1.0, max(0.0, u))
+    v = min(1.0, max(0.0, v))
+    # stay one texel inside the region so linear filtering never bleeds
+    x = (0.5 + u * (n - 1)) / n
+    y = (r0 + 1.5 + v * (r1 - r0 - 3)) / n
+    return (x, y)
+
+
+def palette_uvs(mb):
+    """Per-vertex UVs pointing into the palette texture."""
     vert_mat = [MAT_STEM] * len(mb.verts)
     for face, mat in zip(mb.faces, mb.mats):
         for vi in face:
             vert_mat[vi] = mat
     at = mb.attrs
-    out = []
+    uvs = []
     for i, mat in enumerate(vert_mat):
-        var = at["variation"][i]
         if mat == MAT_LEAF:
-            col = _mix3(_mix3(LEAF_DARK, LEAF_LIGHT, var), LEAF_MARK, at["clover_mask"][i])
+            uvs.append(_palette_uv(mat, at["variation"][i], at["clover_mask"][i]))
         elif mat == MAT_FLOWER:
-            t = at["part_t"][i]
-            pink = 0.35 * (1.0 - smoothstep(0.45, 0.95, t))
-            petal = _mix3(PETAL_WHITE, PETAL_PINK, pink)
-            fresh = _mix3(CALYX, petal, smoothstep(0.3, 0.45, t))
-            col = _mix3(fresh, WITHERED, at["age"][i])
+            uvs.append(_palette_uv(mat, at["part_t"][i], at["age"][i]))
         else:
-            col = _mix3(STEM_A, STEM_B, var)
-        out.append((col[0], col[1], col[2], 1.0))
-    return out
+            uvs.append(_palette_uv(mat, at["variation"][i], 0.0))
+    return uvs
 
 
-COLOR_ATTR = "Col"
+def _to_srgb(c):
+    c = min(1.0, max(0.0, c))
+    return c * 12.92 if c <= 0.0031308 else 1.055 * c ** (1.0 / 2.4) - 0.055
+
+
+def palette_pixels():
+    """Flat RGBA list (sRGB, bottom row first) for the palette image."""
+    n = PALETTE_SIZE
+    px = []
+    for row in range(n):
+        mat = next(m for m, (r0, r1) in PALETTE_REGIONS.items() if r0 <= row < r1)
+        r0, r1 = PALETTE_REGIONS[mat]
+        v = (row - r0 - 1.0) / (r1 - r0 - 3)
+        for col in range(n):
+            c = part_color(mat, col / (n - 1), min(1.0, max(0.0, v)))
+            px.extend((_to_srgb(c[0]), _to_srgb(c[1]), _to_srgb(c[2]), 1.0))
+    return px
+
+
 MATERIAL_NAME = "Clover"
+PALETTE_NAME = "Clover_Palette"
+
+
+def get_palette_image():
+    img = bpy.data.images.get(PALETTE_NAME)
+    if img is None or tuple(img.size) != (PALETTE_SIZE, PALETTE_SIZE):
+        img = bpy.data.images.new(PALETTE_NAME, PALETTE_SIZE, PALETTE_SIZE, alpha=False)
+    img.pixels.foreach_set(palette_pixels())
+    img.update()
+    try:
+        img.pack()  # saved inside the .blend file
+    except RuntimeError:
+        pass
+    return img
 
 
 def get_material():
-    """One simple material: Color Attribute -> Principled BSDF."""
+    """One simple material: Image Texture (palette) -> Principled BSDF."""
+    img = get_palette_image()
     mat = bpy.data.materials.get(MATERIAL_NAME)
-    if mat is not None:
-        return mat
-    mat = bpy.data.materials.new(MATERIAL_NAME)
+    if mat is None:
+        mat = bpy.data.materials.new(MATERIAL_NAME)
     try:
         mat.use_nodes = True  # deprecated (always on) in Blender 5.x
     except (AttributeError, TypeError):
         pass
     nodes, links = mat.node_tree.nodes, mat.node_tree.links
-    bsdf = next((n for n in nodes if n.type == "BSDF_PRINCIPLED"), None)
-    if bsdf is None:
-        nodes.clear()
-        out = nodes.new("ShaderNodeOutputMaterial")
-        out.location = (300, 0)
-        bsdf = nodes.new("ShaderNodeBsdfPrincipled")
-        links.new(bsdf.outputs[0], out.inputs["Surface"])
+    if any(n.type == "TEX_IMAGE" and n.image == img for n in nodes):
+        return mat  # already set up (keeps the user's own tweaks)
+    nodes.clear()
+    out = nodes.new("ShaderNodeOutputMaterial")
+    out.location = (300, 0)
+    bsdf = nodes.new("ShaderNodeBsdfPrincipled")
+    bsdf.location = (0, 0)
     if "Roughness" in bsdf.inputs:
         bsdf.inputs["Roughness"].default_value = 0.5
-    col = nodes.new("ShaderNodeVertexColor")
-    col.layer_name = COLOR_ATTR
-    col.location = (bsdf.location.x - 300, bsdf.location.y)
-    links.new(col.outputs["Color"], bsdf.inputs["Base Color"])
+    tex = nodes.new("ShaderNodeTexImage")
+    tex.location = (-320, 0)
+    tex.image = img
+    links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
+    links.new(bsdf.outputs[0], out.inputs["Surface"])
     mat.diffuse_color = (0.1, 0.25, 0.06, 1.0)
     return mat
 
@@ -652,24 +715,14 @@ def create_mesh(name, mb):
     except (AttributeError, TypeError, RuntimeError):
         me.shade_smooth()
 
+    uvs = palette_uvs(mb)
     uv_layer = me.uv_layers.new(name="UVMap")
     loop_vi = [0] * len(me.loops)
     me.loops.foreach_get("vertex_index", loop_vi)
     flat = []
     for vi in loop_vi:
-        flat.extend(mb.uvs[vi])
+        flat.extend(uvs[vi])
     uv_layer.data.foreach_set("uv", flat)
-
-    attr = me.attributes.new(COLOR_ATTR, "FLOAT_COLOR", "POINT")
-    flat = []
-    for c in vertex_colors(mb):
-        flat.extend(c)
-    attr.data.foreach_set("color", flat)
-    try:
-        me.color_attributes.active_color = attr
-        me.color_attributes.render_color_index = me.color_attributes.active_color_index
-    except (AttributeError, TypeError):
-        pass
 
     me.validate(clean_customdata=False)
     me.update()
