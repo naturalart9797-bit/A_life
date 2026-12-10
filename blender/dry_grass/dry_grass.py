@@ -18,7 +18,7 @@
 bl_info = {
     "name": "Dry Grass Generator (乾燥地の草)",
     "author": "A_life",
-    "version": (2, 2, 0),
+    "version": (2, 3, 0),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > 乾燥草",
     "description": "自重でしなる葉をもつ、乾燥地の草を 1 株ずつ軽いメッシュで生成する",
@@ -45,22 +45,24 @@ SETTINGS = {
     "seed": ("int", 1, 0, 1_000_000, "シード", "乱数シード。同じ値なら同じ形になる"),
     "random_seed": ("bool", True, None, None, "毎回ちがう形", "生成するたびにシードを変える (使ったシードは上の欄に残る)"),
     # 形
-    "height": ("float", 0.7, 0.05, 3.0, "葉の長さ", "いちばん長い葉のおおよその長さ (m)"),
-    "blade_count": ("int", 11, 1, 200, "葉の数", "1 株の葉の数"),
-    "shoots": ("int", 3, 1, 20, "芽の数", "葉をまとめて出す芽 (分げつ) の数。葉は芽ごとに左右交互に出る"),
-    "blade_width": ("float", 0.01, 0.001, 0.1, "葉の幅", "葉の最大幅 (m)"),
-    "spread": ("float", 18.0, 0.0, 85.0, "傾き", "芽と葉が垂直から傾く角度の目安 (度)"),
-    "base_radius": ("float", 0.02, 0.0, 0.5, "株元の半径", "芽が生え出る株元の半径 (m)"),
+    "height": ("float", 0.55, 0.05, 3.0, "葉の長さ", "いちばん長い葉のおおよその長さ (m)"),
+    "blade_count": ("int", 14, 1, 200, "葉の数", "1 株の葉の数"),
+    "shoots": ("int", 5, 1, 20, "芽の数", "葉をまとめて出す芽 (分げつ) の数。葉は芽ごとに左右交互に出る"),
+    "blade_width": ("float", 0.007, 0.001, 0.1, "葉の幅", "葉の最大幅 (m)"),
+    "spread": ("float", 9.0, 0.0, 85.0, "傾き", "芽と葉が垂直から傾く角度の目安 (度)"),
+    "base_radius": ("float", 0.1, 0.0, 1.0, "株元の半径", "芽が生え出る範囲の半径 (m)。チガヤは地下茎で広がるので芽が散らばる"),
     "variation": ("float", 0.7, 0.0, 1.0, "ばらつき", "葉ごとの長さ・傾き・しなり・曲がりのばらつき"),
     # しなり
-    "droop": ("float", 0.6, 0.0, 4.0, "しなり (重力)", "葉が自重で垂れる強さ。傾いた葉ほど、先へ行くほど垂れる"),
+    "droop": ("float", 0.3, 0.0, 4.0, "しなり (重力)", "葉が自重で垂れる強さ。傾いた葉ほど、先へ行くほど垂れる"),
     "twist": ("float", 0.4, 0.0, 2.0, "ねじれ", "葉が長さ方向にねじれる量"),
-    "fold": ("float", 0.25, 0.0, 1.0, "葉の折れ (V字)", "葉が中央の脈で V 字に折れる深さ (0 で平ら)"),
+    "fold": ("float", 0.15, 0.0, 1.0, "葉の折れ (V字)", "葉が中央の脈で V 字に折れる深さ (0 で平ら)"),
     "segments": ("int", 12, 3, 40, "葉の分割数", "1 枚の葉の長さ方向の分割数。小さいほど軽いがカクカクする"),
     # 色
-    "green": ("float", 0.3, 0.0, 1.0, "緑の残り", "葉の緑の濃さ (0 で麦わら色、1 で緑)"),
-    "tip_dry": ("float", 0.35, 0.0, 1.0, "葉先の枯れ", "葉先から枯れて色が抜けている長さの割合"),
-    "dead_ratio": ("float", 0.15, 0.0, 1.0, "枯れ葉の割合", "灰色に枯れて垂れた葉の割合"),
+    "green": ("float", 0.6, 0.0, 1.0, "緑の残り", "葉の緑の濃さ (0 で麦わら色、1 で緑)"),
+    "autumn": ("float", 0.7, 0.0, 1.0, "紅葉", "葉先から赤く色づく長さの割合 (チガヤの秋の色)。外側の古い葉ほど赤い"),
+    "midrib": ("float", 0.2, 0.0, 1.0, "中央脈の白さ", "葉の中央を通る白っぽい脈の強さ"),
+    "tip_dry": ("float", 0.08, 0.0, 1.0, "葉先の枯れ", "葉先から枯れて色が抜けている長さの割合"),
+    "dead_ratio": ("float", 0.08, 0.0, 1.0, "枯れ葉の割合", "灰色に枯れて垂れた葉の割合"),
     # 風
     "wind": ("float", 0.0, 0.0, 3.0, "風", "葉が風下へなびく強さ"),
     "wind_dir": ("float", 0.0, -180.0, 180.0, "風向き", "風が吹いていく方向 (度、+X が 0)"),
@@ -87,6 +89,8 @@ COL_SAGE = Vector((0.16, 0.17, 0.10))
 COL_STRAW = Vector((0.46, 0.36, 0.18))
 COL_TIP = Vector((0.58, 0.48, 0.30))
 COL_DEAD = Vector((0.30, 0.28, 0.24))
+COL_RED = Vector((0.26, 0.016, 0.014))      # チガヤの紅葉
+COL_MIDRIB = Vector((0.55, 0.53, 0.42))    # 白っぽい中央脈
 
 
 def lerp(a, b, t):
@@ -152,7 +156,7 @@ class MeshBuilder:
         self.cols = []
         self.faces = []
 
-    def add_blade(self, pts, widths, side0, twist, fold, cols):
+    def add_blade(self, pts, widths, side0, twist, fold, cols, midrib=0.0):
         """中央の脈で浅く V 字に折れた葉 (3 頂点 × 行)。先端は 1 点にすぼめる。"""
         o = len(self.verts)
         n = len(pts)
@@ -167,10 +171,10 @@ class MeshBuilder:
             hw = widths[i] * 0.5
             lift = nrm * (widths[i] * fold * 0.5)
             p = pts[i]
-            for q in (p - side * hw + lift, p, p + side * hw + lift):
+            for j, q in enumerate((p - side * hw + lift, p, p + side * hw + lift)):
                 q.z = max(q.z, 0.0)
                 self.verts.append(q)
-                self.cols.append(cols[i])
+                self.cols.append(lerp(cols[i], COL_MIDRIB, midrib) if j == 1 else cols[i])
         self.verts.append(pts[-1].copy())
         self.cols.append(cols[-1])
         rows = n - 1
@@ -232,13 +236,19 @@ def build_mesh(s):
             g = min(1.0, max(0.0, s.green * rng.uniform(0.6, 1.3)))
             body = jitter_color(rng, lerp(lerp(COL_STRAW, COL_SAGE, min(1.0, g * 2.0)), COL_GREEN, max(0.0, g * 2.0 - 1.0)))
         dry_from = 1.0 - s.tip_dry * rng.uniform(0.6, 1.4)
+        red_from = 1.0 - s.autumn * rng.uniform(0.5, 1.4) * (0.5 + 0.7 * age)  # 外側の古い葉ほど赤い
+        red = jitter_color(rng, COL_RED, 0.25)
         cols = []
         for i in range(n + 1):
             t = i / n
-            c = body if dead else lerp(body, COL_TIP, smoothstep(dry_from, dry_from + 0.25, t))
+            c = body
+            if not dead:
+                c = lerp(c, red, smoothstep(red_from, red_from + 0.3, t))  # 葉先から紅葉
+                c = lerp(c, COL_TIP, smoothstep(dry_from, dry_from + 0.15, t))  # いちばん先は枯れて色が抜ける
             cols.append(c * lerp(0.45, 1.0, smoothstep(0.0, 0.25, t)))  # 株元は込み合って暗い
         side0 = UP.cross(out)
-        mb.add_blade(pts, widths, side0, s.twist * rng.uniform(-1.0, 1.0) * 2.0, s.fold, cols)
+        mb.add_blade(pts, widths, side0, s.twist * rng.uniform(-1.0, 1.0) * 2.0, s.fold, cols,
+                     0.0 if dead else s.midrib)
     return mb
 
 
@@ -366,7 +376,7 @@ class DRYGRASS_OT_add(bpy.types.Operator):
 PANEL_LAYOUT = (
     ("形", ("height", "blade_count", "shoots", "blade_width", "spread", "base_radius", "variation")),
     ("しなり", ("droop", "twist", "fold", "segments")),
-    ("色", ("green", "tip_dry", "dead_ratio")),
+    ("色", ("green", "autumn", "midrib", "tip_dry", "dead_ratio")),
     ("風", ("wind", "wind_dir")),
 )
 
