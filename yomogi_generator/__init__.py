@@ -2,6 +2,9 @@
 """
 Yomogi Generator  -  ヨモギ (Artemisia indica var. maximowiczii) をプロシージャル生成する Blender アドオン
 
+v1.2: 秋 (開花期) 専用。茎・枝・花穂をタートル方式で曲げながら伸ばし、
+      花穂の重みで先端がうなだれる。葉はねじれ・中肋の流れ・鎌状に曲がる裂片を追加.
+
 v1.1 での主な変更
   * 葉の輪郭を「裂片ごと」に組み立てる方式に刷新
       - 披針形の側裂片 + 二次的な切れ込み (二回羽状中裂) + 前向きの鋸歯
@@ -15,10 +18,10 @@ v1.1 での主な変更
 bl_info = {
     "name": "Yomogi Generator (ヨモギ生成)",
     "author": "A_life",
-    "version": (1, 1, 0),
+    "version": (1, 2, 0),
     "blender": (3, 6, 0),
     "location": "View3D > Add > Mesh > ヨモギ / サイドバー > ヨモギ",
-    "description": "ヨモギ (Japanese mugwort) をプロシージャルに生成します",
+    "description": "秋 (開花期) のヨモギ (Japanese mugwort) をプロシージャルに生成します",
     "category": "Add Mesh",
 }
 
@@ -131,7 +134,8 @@ def _lobe_core(s, w):
     return w * (1.0 - s ** 1.8) ** 0.85 * (0.75 + 0.25 * math.sin(math.pi * s))
 
 
-def _half_outline(L, W, lobes, depth, slant, teeth, petiole, stipules, rng, detail):
+def _half_outline(L, W, lobes, depth, slant, teeth, petiole, stipules, rng, detail,
+                  lobe_curve=0.0):
     """葉の片側 (x >= 0) の輪郭点列.
 
     各要素 (x, y, anchor_y, tilt): anchor_y は中肋上の放射の起点,
@@ -199,19 +203,22 @@ def _half_outline(L, W, lobes, depth, slant, teeth, petiole, stipules, rng, deta
             amp2 = (0.1 + 0.3 * teeth) * min(1.0, 0.45 + 0.2 * lobes)
             ph_p, ph_d = rng.uniform(0.1, 0.5), rng.uniform(0.5, 0.9)
             ax_y = math.cos(th)
+            lc = lobe_curve * lk * rng.uniform(0.7, 1.3)     # 裂片が先端側へ鎌状に曲がる
             ax_x = math.sin(th)
             for i in range(ns + 1):                 # 下 (基部) 側の縁: 外へ
                 s = i / ns
                 hw = base_hw + (_lobe_core(s, w) - base_hw) * _smooth(s / 0.3)
                 hw *= _serration(s, n2, amp2, ph_p, 0.18, 0.95)
                 out.append((rach + ax_x * s * lk,
-                            yk + ax_y * s * lk - hw / math.sin(th), yk, tilt * s ** 1.5))
+                            yk + ax_y * s * lk + lc * s * s - hw / math.sin(th), yk,
+                            tilt * s ** 1.5))
             for i in range(ns - 1, -1, -1):         # 上 (先端) 側の縁: 戻る
                 s = i / ns
                 hw = base_hw + (_lobe_core(s, w) - base_hw) * _smooth(s / 0.3)
                 hw *= _serration(s, n2 + 1, amp2 * 1.1, ph_d, 0.15, 0.95)
                 out.append((rach + ax_x * s * lk,
-                            yk + ax_y * s * lk + hw / math.sin(th), yk, tilt * s ** 1.5))
+                            yk + ax_y * s * lk + lc * s * s + hw / math.sin(th), yk,
+                            tilt * s ** 1.5))
             ysin = y_lobe0 + (k + 1) * sp
             if k < lobes - 1:
                 out.append((rach, ysin, ysin, 0.0))
@@ -268,7 +275,8 @@ def _bend(tab, ds, y, z):
 
 
 def leaf_geometry(length, width_ratio, lobes, depth, slant, teeth, petiole,
-                  fold, bend, curl, wrinkle=0.5, stipules=1.0, detail=1.0, rng=None):
+                  fold, bend, curl, wrinkle=0.5, stipules=1.0, detail=1.0, rng=None,
+                  twist=0.0, sweep=0.0, lobe_curve=0.0):
     """ヨモギの葉を局所座標で生成する.
 
     局所座標: +Y = 葉の先端方向, +X = 横, +Z = 葉の表 (向軸面).
@@ -285,21 +293,27 @@ def leaf_geometry(length, width_ratio, lobes, depth, slant, teeth, petiole,
     tab, ds = _bend_table(L, bend)
 
     def make_vert(x, y, z):
+        uvs.append((0.5 + x / (2.0 * max(W, 1e-6)), y / L))
         ax = abs(x)
         nx = ax / max(W, 1e-6)
         z += fold * ax + curl * W * nx * nx
         if wrinkle > 0.0:
             z += wrinkle * L * 0.012 * nx * (math.sin(x * wfreq * 1.7 + wph[0])
                                              * math.sin(y * wfreq + wph[1]))
+        t = max(0.0, y) / L
+        if sweep:                                # 中肋が左右どちらかへ流れる
+            x += sweep * L * t * t
+        if twist:                                # 先へ行くほどねじれる
+            a = twist * t
+            x, z = x * math.cos(a) - z * math.sin(a), x * math.sin(a) + z * math.cos(a)
         by, bz = _bend(tab, ds, y, z)
         verts.append((x, by, bz))
-        uvs.append((0.5 + x / (2.0 * max(W, 1e-6)), y / L))
         return len(verts) - 1
 
     for side in (1.0, -1.0):
         srng = random.Random(rng.random())
         outline = _half_outline(L, W, lobes, depth, slant, teeth, petiole,
-                                stipules, srng, detail)
+                                stipules, srng, detail, lobe_curve)
         anchor_cache = {}
         rays = []
         for (x, y, ay, tilt) in outline:
@@ -453,23 +467,63 @@ def sample_path(pts, s):
     return p, t
 
 
+def grow_path(start, direction, length, nseg, rng, rise=0.0, droop=0.0, wander=0.2,
+              heading=None):
+    """少しずつ向きを変えながら伸びる軸 (タートル). 直線にならない茎・枝を作る.
+
+    rise:   上へ起き上がる曲がり (rad, 全長で合計, 基部ほど強い). 負なら外へ倒れる
+    droop:  先端がうなだれる曲がり (rad, 全長で合計, 先端ほど強い)
+    wander: 前後左右のゆらぎ (rad, 曲率の振幅)
+    """
+    d = direction.normalized()
+    if heading is None or heading.length < 1e-6:
+        heading = Vector((d.x, d.y, 0.0))
+        if heading.length < 1e-6:
+            heading = Vector((1.0, 0.0, 0.0))
+    heading = heading.normalized()
+    step = length / nseg
+    ph = [rng.uniform(0, TAU) for _ in range(4)]
+    fr = [rng.uniform(1.5, 3.5), rng.uniform(1.5, 3.5),
+          rng.uniform(5.0, 8.0), rng.uniform(5.0, 8.0)]
+    pos = start.copy()
+    pts = [pos.copy()]
+    for i in range(nseg):
+        u = (i + 0.5) / nseg
+        ax = d.cross(WORLD_Z)
+        if ax.length < 1e-3:
+            ax = heading.cross(WORLD_Z)
+        ax.normalize()
+        up = (rise * 2.0 * (1.0 - u) - droop * 3.0 * u * u) / nseg
+        to_z = math.acos(max(-1.0, min(1.0, d.z)))
+        up = min(up, to_z * 0.8)                    # 真上を越えて反り返らない
+        # ゆらぎ: ゆっくりした大きな曲がり + 節ごとの細かな折れ
+        w_pitch = wander * (math.sin(u * fr[0] * math.pi + ph[0])
+                            + 0.35 * math.sin(u * fr[2] * math.pi + ph[2])) * 3.0 / nseg
+        w_yaw = wander * (math.sin(u * fr[1] * math.pi + ph[1])
+                          + 0.35 * math.sin(u * fr[3] * math.pi + ph[3])) * 3.0 / nseg
+        d = Matrix.Rotation(up + w_pitch, 3, ax) @ d
+        side = ax.cross(d)
+        if side.length > 1e-6:
+            d = Matrix.Rotation(w_yaw, 3, side.normalized()) @ d
+        d.normalize()
+        hz = Vector((d.x, d.y, 0.0))
+        if hz.length > 1e-3:
+            heading = hz.normalized()
+        pos = pos + d * step
+        pts.append(pos.copy())
+    return pts
+
+
 # ---------------------------------------------------------------------------
 # Plant assembly
 # ---------------------------------------------------------------------------
 
-STAGE_SETTINGS = {
-    #          height, leaves, leaf_size, rosette, flowers, young
-    'SPRING': (0.20, 0.42, 0.80, 1.6, False, 0.5),
-    'SUMMER': (1.00, 1.00, 1.00, 0.8, False, 0.0),
-    'AUTUMN': (1.00, 1.00, 0.92, 0.4, True, 0.0),
-}
-
-
 def build_yomogi(p):
     rng = random.Random(p.seed)
     b = MeshBuilder()
-    h_mul, leaf_mul, size_mul, ros_mul, flowering, young = STAGE_SETTINGS[p.stage]
-    flowering = flowering and p.flower_density > 0.0
+    size_mul = 0.92
+    flowering = p.flower_density > 0.0
+    curvy = p.curviness
     detail = p.detail
 
     def leaf_params(length, lobes, depth, width_ratio, bend, local_rng, petiole=None,
@@ -485,6 +539,9 @@ def build_yomogi(p):
             teeth=p.teeth,
             petiole=petiole,
             fold=p.fold * local_rng.uniform(0.6, 1.3),
+            twist=local_rng.uniform(-0.4, 0.4) * curvy,
+            sweep=local_rng.uniform(-0.14, 0.14) * curvy,
+            lobe_curve=0.22 * curvy * local_rng.uniform(0.6, 1.3),
             bend=bend,
             curl=p.curl * local_rng.uniform(0.5, 1.4),
             wrinkle=p.wrinkle,
@@ -505,22 +562,20 @@ def build_yomogi(p):
 
     for si, base in enumerate(bases):
         srng = random.Random(p.seed * 7919 + si * 104729)
-        height = p.height * h_mul * max(0.2, 1.0 + srng.uniform(-1, 1) * p.height_var)
+        height = p.height * max(0.2, 1.0 + srng.uniform(-1, 1) * p.height_var)
         lean_a = srng.uniform(0, TAU)
         if base.length > 1e-6:  # 外側の茎は外へ傾く
             lean_a = math.atan2(base.y, base.x) + srng.uniform(-0.6, 0.6)
         lean_dir = Vector((math.cos(lean_a), math.sin(lean_a), 0.0))
         lean = p.lean * srng.uniform(0.4, 1.2)
-        phase = srng.uniform(0, TAU)
 
-        segs = max(8, int(28 * detail))
-        pts = []
-        for i in range(segs + 1):
-            s = i / segs
-            wob = Vector((math.sin(s * 5.0 + phase), math.cos(s * 4.3 + phase * 1.3), 0.0))
-            pts.append(base + Vector((0, 0, height * s))
-                       + lean_dir * (lean * height * s ** 1.6)
-                       + wob * (height * 0.01))
+        # 基部はやや斜めに立ち上がり、ゆらぎながら伸び、花穂の重みで先端がうなだれる
+        segs = max(12, int(36 * detail))
+        init_dir = (WORLD_Z + lean_dir * (lean * 0.9 + 0.05)).normalized()
+        pts = grow_path(base, init_dir, height * 1.05, segs, srng,
+                        rise=lean * 0.5,
+                        droop=p.nod * srng.uniform(0.6, 1.25),
+                        wander=0.32 * curvy, heading=lean_dir)
         r0 = p.stem_radius * (0.55 + 0.45 * height / max(p.height, 1e-6))
         radii = [r0 * (1.0 - 0.72 * (i / segs) ** 0.9) for i in range(segs + 1)]
         hs = [i / segs for i in range(segs + 1)]
@@ -528,7 +583,7 @@ def build_yomogi(p):
                  ridges=p.stem_sides // 2 if p.stem_sides >= 8 else 0, ridge_amp=0.07)
 
         # ---- 茎の葉 (螺旋葉序) ----
-        n_leaves = max(4, int(round(p.leaves_per_stem * leaf_mul * srng.uniform(0.85, 1.15))))
+        n_leaves = max(4, int(round(p.leaves_per_stem * srng.uniform(0.85, 1.15))))
         az0 = srng.uniform(0, TAU)
         upper_leaves = []
         for k in range(n_leaves):
@@ -539,16 +594,12 @@ def build_yomogi(p):
             r_here = r0 * (1.0 - 0.72 * s ** 0.9)
             origin = pos + outward * r_here * 0.7
 
-            # 若さ: 茎の先端ほど若い (春は全体が若い)
-            age = max(young, _smooth((s - 0.72) / 0.28))
+            # 若さ: 茎の先端ほど若い
+            age = _smooth((s - 0.72) / 0.28)
             # 葉柄は斜めに立ち上がり、葉身は弓なりに外へ反る
             elev = math.radians(48 + 28 * s) + srng.uniform(-0.12, 0.12)
             bend = elev * srng.uniform(0.8, 1.05) + p.droop * (1.0 - 0.8 * s) * 1.2
-            if p.stage != 'SPRING':
-                bend *= 1.0 - 0.45 * age
-            else:
-                elev = math.radians(40 + 30 * s) + srng.uniform(-0.12, 0.12)
-                bend = elev * srng.uniform(1.0, 1.3)
+            bend *= 1.0 - 0.45 * age
             d = direction_from(az, elev)
 
             # 葉の大きさ: 茎の中下部 (s≈0.25) が最大、上へ行くほど小さい
@@ -573,8 +624,7 @@ def build_yomogi(p):
 
             in_panicle = flowering and s > p.flower_start
             # ---- 葉の付いた側枝 (上半分) ----
-            if (0.35 < s < 0.92 and not in_panicle and p.stage != 'SPRING'
-                    and srng.random() < p.branching):
+            if 0.35 < s < 0.92 and not in_panicle and srng.random() < p.branching:
                 blen = height * (0.08 + 0.28 * (1.0 - s)) * srng.uniform(0.6, 1.2)
                 add_leafy_branch(b, origin, az, blen, size, s, p, srng, leaf_params)
             # ---- 腋芽 (葉腋の小さな葉の束) ----
@@ -616,12 +666,12 @@ def build_yomogi(p):
             for (s, az, origin) in upper_leaves:
                 rel = (s - fs) / max(1.0 - fs, 1e-6)
                 blen = height * (0.16 * (1.0 - rel) + 0.035) * srng.uniform(0.8, 1.15)
-                elev = math.radians(58 + 15 * rel)
+                elev = math.radians(42 + 20 * rel + srng.uniform(-6, 6))
                 add_panicle_branch(b, origin, direction_from(az, elev), blen, p, srng)
             add_heads_on_axis(b, pts, 0.86, 1.0, p, srng)
 
     # ---- ロゼット葉 (根生葉) ----
-    n_ros = int(round(p.rosette_leaves * ros_mul))
+    n_ros = p.rosette_leaves
     if n_ros > 0:
         for ci, base in enumerate(bases):
             crng = random.Random(p.seed * 31 + ci * 977)
@@ -629,32 +679,26 @@ def build_yomogi(p):
             az0 = crng.uniform(0, TAU)
             for k in range(count):
                 az = az0 + k * GOLDEN_ANGLE + crng.uniform(-0.2, 0.2)
-                if p.stage == 'SPRING':
-                    elev = math.radians(crng.uniform(35, 65))
-                    bend = elev * crng.uniform(0.8, 1.2)
-                else:
-                    elev = math.radians(crng.uniform(25, 45))
-                    bend = elev * crng.uniform(1.2, 1.8)
+                elev = math.radians(crng.uniform(25, 45))
+                bend = elev * crng.uniform(1.2, 1.8)
                 size = p.leaf_length * size_mul * crng.uniform(0.95, 1.3)
-                if p.stage == 'SPRING':
-                    size *= 0.75 + 0.45 * (1.0 - k / max(count, 1))
-                dry = p.wither * crng.uniform(0.7, 1.0) if p.stage != 'SPRING' else 0.0
+                dry = p.wither * crng.uniform(0.7, 1.0)
                 lrng = random.Random(crng.random())
                 params = leaf_params(size, p.lobes, p.lobe_depth, p.leaf_width,
                                      bend, lrng, petiole=0.28)
                 add_leaf(b, base + Vector((0, 0, 0.003)), direction_from(az, elev),
                          crng.uniform(-0.25, 0.25), params, h=0.0, var=crng.random(),
-                         dry=dry, age=young * 0.8, ground=0.002)
+                         dry=dry, age=0.0, ground=0.002)
     return b
 
 
 def add_leafy_branch(b, origin, az, blen, size, s_parent, p, rng, leaf_params):
     """葉腋から斜上する側枝. 小さめの葉を互生し、先端は若い葉."""
-    elev = math.radians(rng.uniform(48, 66))
+    elev = math.radians(rng.uniform(38, 58))
     d = direction_from(az, elev)
-    nseg = 6
-    pts = [origin + d * (blen * u) + WORLD_Z * (blen * 0.35 * u * u)
-           for u in (i / nseg for i in range(nseg + 1))]
+    nseg = 10
+    pts = grow_path(origin, d, blen, nseg, rng, rise=0.55, droop=0.3,
+                    wander=0.3 * p.curviness)
     r0 = p.stem_radius * 0.38
     add_tube(b, pts, [r0 * (1.0 - 0.7 * i / nseg) for i in range(nseg + 1)],
              [min(1.0, s_parent + 0.3 * i / nseg) for i in range(nseg + 1)], 5, MAT_STEM)
@@ -690,13 +734,16 @@ def _bract(b, pos, d, length, p, rng, width=0.2):
 
 def add_panicle_branch(b, origin, d, blen, p, rng, depth=0):
     """葉腋から出る花序の枝. 頭花を密につけ、線形の苞葉をはさむ."""
-    nseg = 6
+    nseg = 10 if depth == 0 else 6
     side = d.cross(WORLD_Z)
     if side.length < 1e-4:
         side = Vector((1, 0, 0))
     side.normalize()
-    pts = [origin + d * (blen * u) + WORLD_Z * (blen * 0.3 * u * u)
-           for u in (i / nseg for i in range(nseg + 1))]
+    # 基部で起き上がり、頭花の重みで先が垂れる弓なりの穂
+    pts = grow_path(origin, d, blen, nseg, rng,
+                    rise=0.55 if depth == 0 else 0.25,
+                    droop=p.nod * (1.1 if depth == 0 else 0.8) * rng.uniform(0.7, 1.3),
+                    wander=0.35 * p.curviness)
     r0 = p.stem_radius * (0.28 if depth == 0 else 0.16)
     add_tube(b, pts, [r0 * (1.0 - 0.6 * i / nseg) for i in range(nseg + 1)],
              [1.0] * (nseg + 1), 4, MAT_STEM)
@@ -935,15 +982,9 @@ class MESH_OT_yomogi_add(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     seed: IntProperty(name="シード", default=1, min=0)
-    stage: EnumProperty(
-        name="季節",
-        items=[
-            ('SPRING', "春 (若芽)", "背の低い若芽とロゼット。草餅用の摘みごろ"),
-            ('SUMMER', "夏 (成長)", "茎が伸びて葉が茂った状態"),
-            ('AUTUMN', "秋 (開花)", "円錐花序に小さな頭花をつける"),
-        ],
-        default='SUMMER',
-    )
+    curviness: FloatProperty(name="曲がり・ゆらぎ", default=1.0, min=0.0, max=3.0)
+    nod: FloatProperty(name="穂のうなだれ", default=0.7, min=0.0, max=2.5,
+                       subtype='ANGLE')
 
     # 株
     stem_count: IntProperty(name="茎の本数", default=5, min=1, max=60)
@@ -952,7 +993,7 @@ class MESH_OT_yomogi_add(bpy.types.Operator):
     height: FloatProperty(name="草丈", default=0.65, min=0.05, max=3.0,
                           unit='LENGTH', subtype='DISTANCE')
     height_var: FloatProperty(name="草丈のばらつき", default=0.25, min=0.0, max=0.9)
-    lean: FloatProperty(name="傾き", default=0.18, min=0.0, max=1.0)
+    lean: FloatProperty(name="傾き", default=0.22, min=0.0, max=1.0)
     stem_radius: FloatProperty(name="茎の太さ", default=0.004, min=0.0005, max=0.05,
                                unit='LENGTH', subtype='DISTANCE')
     stem_sides: IntProperty(name="茎の分割数", default=8, min=3, max=16)
@@ -1009,7 +1050,8 @@ class MESH_OT_yomogi_add(bpy.types.Operator):
         box = col.box()
         box.label(text="基本", icon='OUTLINER_OB_MESH')
         box.prop(self, "seed")
-        box.prop(self, "stage")
+        box.prop(self, "curviness")
+        box.prop(self, "nod")
         box.prop(self, "detail")
 
         box = col.box()
@@ -1031,8 +1073,7 @@ class MESH_OT_yomogi_add(bpy.types.Operator):
             box.prop(self, n)
 
         box = col.box()
-        box.label(text="花 (秋のみ)", icon='OUTLINER_OB_POINTCLOUD')
-        box.active = self.stage == 'AUTUMN'
+        box.label(text="花穂", icon='OUTLINER_OB_POINTCLOUD')
         for n in ("flower_start", "flower_density", "head_size"):
             box.prop(self, n)
 
@@ -1069,13 +1110,9 @@ class VIEW3D_PT_yomogi(bpy.types.Panel):
 
     def draw(self, context):
         layout = self.layout
-        col = layout.column(align=True)
-        for stage, label, icon in (('SPRING', "春 (若芽)", 'OUTLINER_OB_LIGHTPROBE'),
-                                   ('SUMMER', "夏 (成長)", 'OUTLINER_OB_MESH'),
-                                   ('AUTUMN', "秋 (開花)", 'OUTLINER_OB_POINTCLOUD')):
-            op = col.operator(MESH_OT_yomogi_add.bl_idname, text="ヨモギ: " + label, icon=icon)
-            op.stage = stage
-            op.seed = random.randint(0, 99999)
+        op = layout.operator(MESH_OT_yomogi_add.bl_idname, text="ヨモギを追加 (秋・開花)",
+                             icon='OUTLINER_OB_POINTCLOUD')
+        op.seed = random.randint(0, 99999)
         layout.label(text="生成後、左下の「調整」パネルで")
         layout.label(text="形・色を変更できます")
 
