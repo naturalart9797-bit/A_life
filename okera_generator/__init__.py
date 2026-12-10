@@ -13,7 +13,7 @@
 bl_info = {
     "name": "Okera Generator (オケラ生成)",
     "author": "Claude",
-    "version": (3, 4, 0),
+    "version": (3, 5, 0),
     "blender": (3, 4, 0),
     "location": "View3D > Add > Mesh > オケラ / サイドバー(N) > オケラ",
     "description": "キク科の多年草オケラ (Atractylodes japonica) を手続き的に生成します",
@@ -157,7 +157,7 @@ def add_blade(bm, M, L, W, mat, peak=0.45, power=0.8, teeth=0, spine=0.0,
               tooth_start=0.08, tooth_end=0.95, acum=0.0, wave=0.0, wave_freq=3.0,
               wave_phase=0.0, curl=0.0, spine_base=0.3, spine_fwd=0.9, spine_out=1.0,
               spine_lift=0.0, spine_bell=False, veins=0.0, vein_freq=9.0,
-              rng=None, uv_fn=None, irregular=0.0):
+              rng=None, uv_fn=None, irregular=0.0, cuneate=0.0, base_half=0.0):
     """
     ローカル座標 (x=葉の長さ方向, y=幅, z=表面法線) で葉身を作り M で配置する。
     teeth > 0 のとき、葉縁に前向きの刺を作る（spine = 刺の長さ[m]）。
@@ -165,6 +165,7 @@ def add_blade(bm, M, L, W, mat, peak=0.45, power=0.8, teeth=0, spine=0.0,
       spine_fwd / spine_out : 刺の前向き / 外向き成分
       spine_bell : True なら中ほどの刺を長く、基部と先端を短く（羽状の苞葉向け）
     veins > 0 で側脈を凹ませた起伏を付ける。
+    cuneate (0..1): 基部を楔形に細め、base_half（基部の半幅[m]）で葉柄の太さにつなぐ。
     irregular (0..1) で左右非対称・輪郭のゆらぎ・中肋の曲がり・ねじれ・面の凹凸・
     側脈と鋸歯の不揃いさを加える（自然な葉の崩れ）。
     UV: u = 基部→先端 (0..1), v = 左縁→右縁 (0..1)。uv_fn で差し替え可能。
@@ -222,7 +223,13 @@ def add_blade(bm, M, L, W, mat, peak=0.45, power=0.8, teeth=0, spine=0.0,
     # 本体の格子: x は単調増加、頂点を前後にずらさない（面の重なり防止）
     vrows, uvrows, wrows, kinds = [], [], [], []
     for s, kind in srows:
-        w = W * max(shape_width(s, peak, power, acum), base_w if s < 0.5 else 0.0)
+        if cuneate > 0.0:
+            g = min(1.0, s / cuneate)
+            g = g * g * (3.0 - 2.0 * g)          # なめらかな楔形
+            w = base_half + (W * shape_width(s, peak, power, acum) - base_half) * g
+            w = max(w, base_half)
+        else:
+            w = W * max(shape_width(s, peak, power, acum), base_w if s < 0.5 else 0.0)
         if kind == "notch":
             w *= (1.0 - notch)
         elif kind in ("mid", "post"):
@@ -393,39 +400,62 @@ def add_bract(bm, M, length, hs, rng, irr=1.0):
 # ---------------------------------------------------------------------------
 
 def add_leaf(bm, M, size, n_lobes, p, rng):
-    """M: 葉の付け根の座標系 (x=外向き, z=上向き)。n_lobes=1 なら単葉。"""
+    """
+    M: 葉の付け根の座標系 (x=外向き, z=上向き)。n_lobes=1 なら単葉。
+    葉柄 → 葉身は同じ向きで連続し、葉身の基部は楔形に細まって葉柄の太さにつながる。
+    裂ける葉は、葉柄の先に頂裂片、少し手前に側裂片が順に付く（同じ1点から出さない）。
+    """
     compound = n_lobes > 1
-    lp = size * (rng.uniform(0.28, 0.40) if compound else rng.uniform(0.04, 0.10))
-    rise = lp * 0.08
-    pts = [M @ Vector((lp * f, 0.0, rise * math.sin(math.pi * f * 0.8))) for f in (0.0, 0.33, 0.66, 1.0)]
-    r = size * 0.020
-    add_tube(bm, pts, [r * 1.3, r, r * 0.9, r * 0.8], MAT_STEM, sides=5)
+    lp = size * (rng.uniform(0.30, 0.42) if compound else rng.uniform(0.06, 0.12))
+    r = size * 0.018
+    arch = lp * 0.10
+    droop = p.leaf_droop * 0.25 + rng.uniform(-0.05, 0.05)
 
-    end = Matrix.Translation(Vector((lp, 0.0, rise * math.sin(math.pi * 0.8))))
-    tilt = Matrix.Rotation(p.leaf_droop * 0.6 + rng.uniform(-0.08, 0.08), 4, "Y")
-    roll = Matrix.Rotation(rng.uniform(-0.15, 0.15), 4, "X")
-    M2 = M @ end @ tilt @ roll
+    # 葉柄: ゆるく上に反ってから、葉身の向きへなめらかに下がる
+    def pet(f):
+        x = lp * f
+        z = arch * math.sin(math.pi * f) - lp * droop * f * f * 0.5
+        return Vector((x, 0.0, z))
 
-    def blade(Mb, length, width, peak):
+    def pet_dir(f):
+        e = 1e-3
+        return (pet(min(1.0, f + e)) - pet(max(0.0, f - e))).normalized()
+
+    fs = [i / 8 for i in range(9)]
+    add_tube(bm, [M @ pet(f) for f in fs], [r * (1.25 - 0.45 * f) for f in fs], MAT_STEM, sides=6,
+             cap_start=False, cap_end=False)
+    r_end = r * 0.8
+
+    def frame_on_petiole(f, yaw=0.0, lift=0.0):
+        """葉柄上の点 f に、葉柄の向きを基準にした座標系を作る。"""
+        d = pet_dir(f)
+        Mf = frame_x(M @ pet(f), M.to_3x3() @ d, M.to_3x3() @ UP)
+        return Mf @ Matrix.Rotation(yaw, 4, "Z") @ Matrix.Rotation(-lift, 4, "Y")
+
+    def blade(Mb, length, width, peak, base_half):
+        # 葉柄の中に少し食い込ませて継ぎ目を隠す
+        Mb = Mb @ Matrix.Translation(Vector((-r_end * 0.8, 0.0, 0.0)))
         add_blade(bm, Mb, length, width, MAT_LEAF, peak=peak, power=0.9,
-                  rows=28, cols=5, fold=0.25, droop=p.leaf_droop * 0.35, acum=0.4,
+                  rows=30, cols=5, fold=0.25, droop=p.leaf_droop * 0.35, acum=0.4,
                   wave=0.04, wave_freq=rng.uniform(2.0, 3.0), wave_phase=rng.uniform(0, 6.3),
-                  curl=0.05, rng=rng, irregular=p.leaf_irregularity)
+                  curl=0.05, rng=rng, irregular=p.leaf_irregularity,
+                  cuneate=0.28, base_half=base_half)
 
     # 幅 W は半幅。オケラの葉は長さ:幅 ≒ 2〜2.5:1 の楕円〜卵状楕円形
     if compound:
-        blade(M2, size * 0.75 * rng.uniform(0.9, 1.1), size * 0.165, 0.42)
+        blade(frame_on_petiole(1.0, rng.uniform(-0.06, 0.06)),
+              size * 0.75 * rng.uniform(0.9, 1.1), size * 0.165, 0.45, r_end)
         pairs = (n_lobes - 1) // 2
         for i in range(pairs):
+            f = 1.0 - (0.10 + 0.16 * i) * rng.uniform(0.85, 1.15)
             for side in (-1.0, 1.0):
-                ang = math.radians(40.0 + 22.0 * i + rng.uniform(-6, 6)) * side
-                Mi = (M2 @ Matrix.Translation(Vector((-size * 0.05 * i, 0.0, 0.0)))
-                      @ Matrix.Rotation(ang, 4, "Z")
-                      @ Matrix.Rotation(0.18 * side, 4, "X"))
+                yaw = math.radians(38.0 + 16.0 * i + rng.uniform(-6, 6)) * side
                 k = 0.80 ** (i + 1)
-                blade(Mi, size * 0.68 * k * rng.uniform(0.9, 1.08), size * 0.14 * k, 0.45)
+                blade(frame_on_petiole(f, yaw, rng.uniform(0.05, 0.15)),
+                      size * 0.66 * k * rng.uniform(0.9, 1.08), size * 0.14 * k, 0.48, r_end * 0.7)
     else:
-        blade(M2, size * 0.85 * rng.uniform(0.9, 1.1), size * 0.19, 0.40)
+        blade(frame_on_petiole(1.0, rng.uniform(-0.06, 0.06)),
+              size * 0.85 * rng.uniform(0.9, 1.1), size * 0.19, 0.42, r_end)
 
 
 def add_head(bm, M, p, rng, floret_mat, ped_r=0.001):
