@@ -13,7 +13,7 @@
 bl_info = {
     "name": "Okera Generator (オケラ生成)",
     "author": "Claude",
-    "version": (3, 1, 0),
+    "version": (3, 2, 0),
     "blender": (3, 4, 0),
     "location": "View3D > Add > Mesh > オケラ / サイドバー(N) > オケラ",
     "description": "キク科の多年草オケラ (Atractylodes japonica) を手続き的に生成します",
@@ -280,6 +280,116 @@ def add_blade(bm, M, L, W, mat, peak=0.45, power=0.8, teeth=0, spine=0.0,
                              (uvf(s1, 0.0), uvf(s0, 0.0), uvf(min(1.0, au + 0.15), 0.0)))
 
 
+def add_ribbon(bm, centers, sides, widths, mat, us, lifts=None):
+    """
+    曲線に沿った細長い帯（先端は1点に閉じる）。
+    centers[i] の両側に sides[i] * widths[i] だけ広げる。lifts[i] は中央を持ち上げるベクトル（V字の溝）。
+    """
+    n = len(centers)
+    rows = []
+    for i in range(n - 1):
+        c, sd, w = centers[i], sides[i], widths[i]
+        mid = c + (lifts[i] if lifts else Vector((0.0, 0.0, 0.0)))
+        rows.append((bm.verts.new(c - sd * w), bm.verts.new(mid), bm.verts.new(c + sd * w)))
+    tip = bm.verts.new(centers[-1])
+    for i in range(n - 2):
+        a, b = rows[i], rows[i + 1]
+        ua, ub = us[i], us[i + 1]
+        for k in range(2):
+            new_face(bm, (a[k], b[k], b[k + 1], a[k + 1]), mat,
+                     ((ua, k / 2), (ub, k / 2), (ub, (k + 1) / 2), (ua, (k + 1) / 2)))
+    last = rows[-1]
+    for k in range(2):
+        new_face(bm, (last[k], tip, last[k + 1]), mat,
+                 ((us[-2], k / 2), (us[-1], 0.5), (us[-2], (k + 1) / 2)))
+
+
+def add_bract(bm, M, length, hs, rng, irr=1.0):
+    """
+    羽状に裂けた苞葉。M: 付け根の座標系 (x=伸びる方向, z=表側の法線)。
+    中軸はゆるく弧を描いて曲がり、左右の裂片は根元から外へ出て先へ向かって反り、
+    上へ持ち上がりながら細く尖る。裂片の数・長さ・角度・間隔はすべて不揃い。
+    """
+    R3 = M.to_3x3()
+    nseg = 18
+    pitch_c = rng.uniform(-0.75, 0.15)          # 弧（負で外へ垂れる）
+    yaw_c = rng.uniform(-0.3, 0.3) * (0.5 + irr * 0.5)
+    roll_c = rng.uniform(-0.4, 0.4) * irr
+    wr0 = hs * rng.uniform(0.045, 0.06)
+
+    # 中軸の曲線とフレーム
+    P, T, N = [], [], []
+    pos = Vector((0.0, 0.0, 0.0))
+    nrm = Vector((0.0, 0.0, 1.0))
+    for i in range(nseg + 1):
+        t = i / nseg
+        pitch = pitch_c * t ** 1.4 + 0.08 * irr * math.sin(t * 7.0 + yaw_c * 9)
+        yaw = yaw_c * t
+        d = Vector((math.cos(pitch) * math.cos(yaw), math.cos(pitch) * math.sin(yaw), math.sin(pitch)))
+        if i > 0:
+            pos = pos + d * (length / nseg)
+        nrm = (nrm - d * nrm.dot(d)).normalized()
+        nr = Matrix.Rotation(roll_c * t, 3, d) @ nrm
+        P.append(pos.copy()); T.append(d); N.append(nr)
+    S = [N[i].cross(T[i]).normalized() for i in range(nseg + 1)]
+
+    def W(v):
+        return M @ v
+
+    widths = [wr0 * (1.0 - i / nseg) ** 0.7 + hs * 0.004 for i in range(nseg + 1)]
+    widths[-1] = 0.0
+    add_ribbon(bm, [W(p) for p in P], [R3 @ s for s in S], widths, MAT_BRACT,
+               [i / nseg for i in range(nseg + 1)],
+               lifts=[R3 @ (N[i] * widths[i] * 0.35) for i in range(nseg + 1)])
+
+    def frame_at(t):
+        f = t * nseg
+        i = min(int(f), nseg - 1)
+        u = f - i
+        p = P[i].lerp(P[i + 1], u)
+        tt = T[i].lerp(T[i + 1], u).normalized()
+        nn = N[i].lerp(N[i + 1], u).normalized()
+        ss = nn.cross(tt).normalized()
+        w = widths[i] * (1 - u) + widths[i + 1] * u
+        return p, tt, nn, ss, w
+
+    # 裂片
+    for side in (1.0, -1.0):
+        nl = rng.randint(7, 10)
+        t = rng.uniform(0.06, 0.12) + (0.04 if side < 0 else 0.0)
+        span = 0.86 - t
+        for j in range(nl):
+            if t > 0.9:
+                break
+            p, tt, nn, ss, w = frame_at(t)
+            prof = 0.35 + 0.65 * math.sin(math.pi * min(1.0, (t - 0.03) / 0.92))
+            ll = hs * 0.33 * prof * rng.uniform(0.7, 1.25)
+            th0 = math.radians(rng.uniform(55, 80))
+            th1 = math.radians(rng.uniform(8, 25))
+            lift = math.radians(rng.uniform(10, 40))
+            bend = rng.uniform(-0.15, 0.15) * irr
+            wb = ll * rng.uniform(0.2, 0.3)
+            m = 7
+            cs, sds, ws, us = [], [], [], []
+            q = p + ss * side * w * 0.6
+            for k in range(m + 1):
+                f = k / m
+                th = th0 + (th1 - th0) * f ** 0.8 + bend * f
+                el = lift * f ** 1.5
+                d = (tt * math.cos(th) + ss * side * math.sin(th)) * math.cos(el) + nn * math.sin(el)
+                if k > 0:
+                    q = q + d * (ll / m)
+                perp = nn.cross(d).normalized()
+                cs.append(W(q))
+                sds.append(R3 @ perp)
+                ws.append(wb * (1.0 - f) ** 0.9 * 0.5)
+                us.append(min(0.95, t * 0.4 + 0.3 + 0.55 * f))
+            ws[-1] = 0.0
+            add_ribbon(bm, cs, sds, ws, MAT_BRACT, us,
+                       lifts=[R3 @ (nn * ws[k] * 0.3) for k in range(m + 1)])
+            t += span / nl * rng.uniform(0.75, 1.25)
+
+
 # ---------------------------------------------------------------------------
 # 植物の器官
 # ---------------------------------------------------------------------------
@@ -438,12 +548,7 @@ def add_head(bm, M, p, rng, floret_mat):
         zh = upw.normalized().lerp((R3 @ radial), rng.uniform(0.0, 0.35))
         Mb = frame_x(org, dw, zh)
         ln = hs * p.bract_length * (0.85 if inner else 1.0) * rng.uniform(0.85, 1.1)
-        add_blade(bm, Mb, ln, hs * 0.11, MAT_BRACT, peak=0.22, power=0.6,
-                  teeth=rng.randint(7, 9), spine=hs * 0.30, notch=0.25,
-                  fold=0.35, droop=rng.uniform(-0.04, 0.10), cols=2,
-                  tooth_start=0.10, tooth_end=0.88, acum=0.2,
-                  spine_base=0.5, spine_fwd=0.8, spine_out=0.9, spine_lift=0.25,
-                  spine_bell=True, rng=rng, irregular=p.leaf_irregularity * 0.6)
+        add_bract(bm, Mb, ln, hs, rng, irr=max(0.3, p.leaf_irregularity))
 
 
 # ---------------------------------------------------------------------------
