@@ -15,7 +15,7 @@
 bl_info = {
     "name": "枯れススキ生成 (Dry Susuki Generator)",
     "author": "A_life",
-    "version": (2, 3, 0),
+    "version": (2, 4, 0),
     "blender": (3, 6, 0),
     "location": "3Dビュー > サイドバー(N) > ススキ",
     "description": "枯れたススキの株(茎・葉・綿毛の穂)を手続き生成",
@@ -39,6 +39,7 @@ TAU = math.tau
 ROOT_KEY = "susuki_root"
 PART_KEY = "susuki_part"
 SETTINGS_KEY = "susuki_settings"
+DATA_ATTR = "susuki_shade"  # 内部用: (枯れ度, 穂, 明暗, 透け)
 FLEX_GROUP = "susuki_flex"
 
 
@@ -274,37 +275,44 @@ class Builder:
 # 色
 # ---------------------------------------------------------------------------
 
-# (晩秋の黄金色, 冬枯れの灰色) sRGB
-PALETTES = {
-    "stem":      ((0.74, 0.60, 0.38), (0.64, 0.58, 0.48)),
-    "stem_base": ((0.44, 0.32, 0.19), (0.36, 0.31, 0.26)),
-    "node":      ((0.36, 0.25, 0.15), (0.30, 0.25, 0.20)),
-    "leaf":      ((0.68, 0.57, 0.37), (0.58, 0.54, 0.47)),
-    "leaf_dead": ((0.42, 0.31, 0.20), (0.35, 0.31, 0.27)),
-    "leaf_tip":  ((0.80, 0.72, 0.54), (0.74, 0.71, 0.65)),
-    "midrib":    ((0.90, 0.85, 0.70), (0.86, 0.84, 0.78)),
-    "rachis":    ((0.55, 0.37, 0.24), (0.46, 0.39, 0.33)),
-    "spikelet":  ((0.62, 0.45, 0.30), (0.55, 0.49, 0.42)),
-    "fluff":     ((0.90, 0.83, 0.68), (0.82, 0.80, 0.75)),
-    "fluff_tip": ((0.98, 0.95, 0.87), (0.92, 0.91, 0.88)),
+# 頂点には「色」ではなく陰影データだけを持たせる:
+#   (枯れ度 0-1, 穂(綿毛)かどうか 0/1, 明暗 1=標準)
+# 実際の色はマテリアルのカラーピッカー3つで決まる。
+TONES = {
+    "stem":      (0.10, 0.0, 1.00),
+    "stem_base": (0.85, 0.0, 0.75),
+    "node":      (1.00, 0.0, 0.60),
+    "leaf":      (0.15, 0.0, 0.95),
+    "leaf_dead": (1.00, 0.0, 0.80),
+    "leaf_tip":  (0.00, 0.0, 1.15),
+    "midrib":    (0.00, 0.0, 1.30),
+    "rachis":    (0.45, 0.0, 0.95),
+    "spikelet":  (0.30, 0.0, 1.00),
+    "fluff":     (0.00, 1.0, 0.95),
+    "fluff_tip": (0.00, 1.0, 1.10),
 }
 
 
-def make_palette(dryness):
-    return {k: lerp3(a, b, dryness) for k, (a, b) in PALETTES.items()}
+def vary(tone, rng, amount):
+    """枯れ度と明暗を少し揺らす(個体差)"""
+    return (clamp(tone[0] + rng.uniform(-amount, amount) * 1.2, 0.0, 1.0),
+            tone[1],
+            max(0.0, tone[2] * (1.0 + rng.uniform(-amount, amount))))
 
 
-def vary(col, rng, amount):
-    """明るさと色味を少し揺らす"""
-    f = 1.0 + rng.uniform(-amount, amount)
-    w = rng.uniform(-amount, amount) * 0.35  # 暖色/寒色シフト
-    return (clamp(col[0] * f * (1 + w), 0, 1),
-            clamp(col[1] * f, 0, 1),
-            clamp(col[2] * f * (1 - w), 0, 1))
+# プリセットごとの色 (sRGB): 葉・茎 / 枯れた部分 / 穂
+PRESET_COLORS = {
+    "AUTUMN": ((0.72, 0.60, 0.40), (0.42, 0.30, 0.19), (0.92, 0.85, 0.70)),
+    "WINTER": ((0.60, 0.56, 0.48), (0.34, 0.30, 0.26), (0.84, 0.82, 0.77)),
+    "WIND":   ((0.70, 0.59, 0.41), (0.40, 0.30, 0.20), (0.90, 0.84, 0.72)),
+    "SINGLE": ((0.74, 0.62, 0.42), (0.44, 0.32, 0.20), (0.94, 0.88, 0.74)),
+    "FIELD":  ((0.66, 0.57, 0.43), (0.38, 0.31, 0.23), (0.88, 0.84, 0.75)),
+}
+DEFAULT_COLORS = PRESET_COLORS["AUTUMN"]
 
 
-def srgb_to_linear(a):
-    return np.where(a <= 0.04045, a / 12.92, ((a + 0.055) / 1.055) ** 2.4)
+def srgb_to_linear_1(x):
+    return x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4
 
 
 # ---------------------------------------------------------------------------
@@ -319,7 +327,7 @@ class Ctx:
         wa = math.radians(s.wind_direction)
         self.wind_dir = Vector((math.cos(wa), math.sin(wa), 0.0))
         self.wind = self.wind_dir * s.wind_strength
-        self.pal = make_palette(s.dryness)
+        self.pal = TONES
         self.cv = s.color_variation
 
 
@@ -622,9 +630,9 @@ def builder_to_mesh(name, b):
     uvl.data.foreach_set("uv", uv.ravel())
 
     col = np.ones((nv, 4), dtype=np.float32)
-    col[:, :3] = srgb_to_linear(np.asarray(b.c, dtype=np.float32))
+    col[:, :3] = np.asarray(b.c, dtype=np.float32)
     col[:, 3] = np.asarray(b.a, dtype=np.float32)
-    ca = me.color_attributes.new("Col", 'FLOAT_COLOR', 'POINT')
+    ca = me.attributes.new(DATA_ATTR, 'FLOAT_COLOR', 'POINT')
     ca.data.foreach_set("color", col.ravel())
 
     me.polygons.foreach_set("material_index", np.asarray(b.mi, dtype=np.int32))
@@ -689,70 +697,125 @@ def _sock(node, identifier):
     return None
 
 
-def build_material_nodes(mat):
-    """シンプルな1マテリアル:
-    頂点カラー → 色相/彩度/明るさ → プリンシプルBSDF
-    頂点アルファ → 綿毛の透け → アルファ"""
+def build_material_nodes(mat, colors=None):
+    """1つのマテリアルで全パーツを塗る。
+    色はカラーピッカー(RGBノード)3つ: 葉・茎 / 枯れた部分 / 穂。
+    頂点の陰影データ(枯れ度・穂・明暗)で3色を混ぜるだけ。"""
+    colors = colors or DEFAULT_COLORS
     mat.use_nodes = True
     mat.use_backface_culling = False
     nt = mat.node_tree
     nodes, links = nt.nodes, nt.links
     nodes.clear()
 
-    vc = nodes.new("ShaderNodeVertexColor")
-    vc.name = "Susuki_Col"
-    vc.label = "頂点カラー(生成時の色)"
-    vc.layer_name = "Col"
-    vc.location = (-500, 0)
+    def rgb(name, label, c, y):
+        n = nodes.new("ShaderNodeRGB")
+        n.name, n.label = name, label
+        n.outputs[0].default_value = tuple(srgb_to_linear_1(x) for x in c) + (1.0,)
+        n.location = (-700, y)
+        return n
 
-    hsv = nodes.new("ShaderNodeHueSaturation")
-    hsv.name = "Susuki_HSV"
-    hsv.label = "色調整"
-    hsv.location = (-250, 100)
-    links.new(vc.outputs["Color"], hsv.inputs["Color"])
+    c_leaf = rgb("Susuki_Color_Leaf", "葉・茎の色", colors[0], 300)
+    c_dead = rgb("Susuki_Color_Dead", "枯れた部分の色", colors[1], 100)
+    c_head = rgb("Susuki_Color_Head", "穂の色", colors[2], -100)
+
+    attr = nodes.new("ShaderNodeAttribute")
+    attr.name = "Susuki_Data"
+    attr.label = "陰影データ(触らなくてOK)"
+    attr.attribute_name = DATA_ATTR
+    attr.location = (-950, -350)
+    sep = nodes.new("ShaderNodeSeparateColor")
+    sep.location = (-700, -350)
+    links.new(attr.outputs["Color"], sep.inputs[0])
+
+    def mix_col(fac, a, b, x, y):
+        m = nodes.new("ShaderNodeMix")
+        m.data_type = 'RGBA'
+        m.location = (x, y)
+        links.new(fac, _sock(m, "Factor_Float"))
+        links.new(a, _sock(m, "A_Color"))
+        links.new(b, _sock(m, "B_Color"))
+        return next(o for o in m.outputs if o.identifier == "Result_Color")
+
+    leaf_dead = mix_col(sep.outputs[0], c_leaf.outputs[0], c_dead.outputs[0], -450, 200)
+    base = mix_col(sep.outputs[1], leaf_dead, c_head.outputs[0], -250, 150)
+
+    # 濃淡(陰影データの強さ) と 明るさ
+    shade = nodes.new("ShaderNodeMix")
+    shade.name, shade.label = "Susuki_Shade", "濃淡"
+    shade.data_type = 'FLOAT'
+    shade.location = (-450, -200)
+    _sock(shade, "Factor_Float").default_value = 1.0
+    _sock(shade, "A_Float").default_value = 1.0
+    links.new(sep.outputs[2], _sock(shade, "B_Float"))
+    bright = nodes.new("ShaderNodeMath")
+    bright.name, bright.label = "Susuki_Bright", "明るさ"
+    bright.operation = 'MULTIPLY'
+    bright.location = (-250, -200)
+    links.new(next(o for o in shade.outputs if o.identifier == "Result_Float"), bright.inputs[0])
+    bright.inputs[1].default_value = 1.0
+    scale = nodes.new("ShaderNodeVectorMath")
+    scale.operation = 'SCALE'
+    scale.location = (-50, 100)
+    links.new(base, scale.inputs[0])
+    links.new(bright.outputs[0], scale.inputs["Scale"])
 
     fade = nodes.new("ShaderNodeMix")
-    fade.name = "Susuki_Fade"
-    fade.label = "綿毛の透け"
+    fade.name, fade.label = "Susuki_Fade", "綿毛の透け"
     fade.data_type = 'FLOAT'
-    fade.location = (-250, -150)
+    fade.location = (-250, -450)
     _sock(fade, "Factor_Float").default_value = 1.0
     _sock(fade, "A_Float").default_value = 1.0
-    links.new(vc.outputs["Alpha"], _sock(fade, "B_Float"))
+    links.new(attr.outputs["Alpha"], _sock(fade, "B_Float"))
 
     bsdf = nodes.new("ShaderNodeBsdfPrincipled")
     bsdf.name = "Susuki_BSDF"
-    bsdf.location = (50, 100)
-    links.new(hsv.outputs["Color"], bsdf.inputs["Base Color"])
-    res = next(o for o in fade.outputs if o.identifier == "Result_Float")
-    links.new(res, bsdf.inputs["Alpha"])
+    bsdf.location = (150, 100)
+    links.new(scale.outputs["Vector"], bsdf.inputs["Base Color"])
+    links.new(next(o for o in fade.outputs if o.identifier == "Result_Float"), bsdf.inputs["Alpha"])
     bsdf.inputs["Roughness"].default_value = 0.6
     _set_input(bsdf, ["Specular IOR Level", "Specular"], 0.3)
 
     out = nodes.new("ShaderNodeOutputMaterial")
-    out.location = (350, 100)
+    out.location = (450, 100)
     links.new(bsdf.outputs[0], out.inputs["Surface"])
 
     _alpha_setup(mat)
-    mat.diffuse_color = (0.75, 0.65, 0.48, 1.0)
+    mat.diffuse_color = tuple(colors[0]) + (1.0,)
+
+
+MAT_NODE_NAMES = ("Susuki_Color_Leaf", "Susuki_Color_Dead", "Susuki_Color_Head",
+                  "Susuki_Shade", "Susuki_Bright", "Susuki_Fade", "Susuki_BSDF")
 
 
 def material_nodes(mat):
     """パネルから操作するノード (欠けていれば None)"""
-    if mat is None or not mat.use_nodes:
+    if mat is None or not mat.use_nodes or mat.node_tree is None:
         return None
     n = mat.node_tree.nodes
-    hsv, fade, bsdf = n.get("Susuki_HSV"), n.get("Susuki_Fade"), n.get("Susuki_BSDF")
-    if hsv is None or fade is None or bsdf is None:
+    found = {k: n.get(k) for k in MAT_NODE_NAMES}
+    if any(v is None for v in found.values()):
         return None
-    return hsv, fade, bsdf
+    return found
 
 
-def get_material():
+def set_material_colors(colors):
+    mat = bpy.data.materials.get(MAT_NAME)
+    nodes = material_nodes(mat)
+    if nodes is None:
+        return
+    for key, c in zip(("Susuki_Color_Leaf", "Susuki_Color_Dead", "Susuki_Color_Head"), colors):
+        nodes[key].outputs[0].default_value = tuple(srgb_to_linear_1(x) for x in c) + (1.0,)
+    mat.diffuse_color = tuple(colors[0]) + (1.0,)
+
+
+def get_material(colors=None):
     mat = bpy.data.materials.get(MAT_NAME)
     if mat is None:
         mat = bpy.data.materials.new(MAT_NAME)
-        build_material_nodes(mat)
+        build_material_nodes(mat, colors)
+    elif material_nodes(mat) is None:   # 古い版のマテリアルは作り直す
+        build_material_nodes(mat, colors)
     return mat
 
 
@@ -815,7 +878,7 @@ def clear_children(root):
 def build_into(root, s, coll):
     parts = generate(s)
     names = {"stem": "Stems", "leaf": "Leaves", "head": "Heads"}
-    mat = get_material()
+    mat = get_material(PRESET_COLORS.get(s.preset))
     objs = []
     if s.join_parts:
         allb = Builder()
@@ -876,7 +939,7 @@ PRESETS = {
         basal_leaf_count=30, head_length=0.24, raceme_count=16, raceme_length=0.19,
         raceme_spread=12, raceme_droop=0.9, head_droop=0.7, fluffiness=0.85,
         spikelet_count=28, hairs_per_spikelet=9, hair_length=0.022,
-        dryness=0.15, weathering=0.35, head_align=0.8, head_variation=0.6),
+        weathering=0.35, head_align=0.8, head_variation=0.6),
     "WINTER": dict(  # 冬枯れ: 灰色、葉は折れて垂れ、穂は痩せる
         stem_count=16, clump_radius=0.25, height=1.5, height_var=0.25, spread=18,
         stem_bend=0.5, wind_strength=0.1, leaf_per_stem=3, leaf_length=0.5,
@@ -884,7 +947,7 @@ PRESETS = {
         basal_leaf_count=40, head_length=0.22, raceme_count=12, raceme_length=0.16,
         raceme_spread=18, raceme_droop=1.2, head_droop=0.9, fluffiness=0.6,
         spikelet_count=18, hairs_per_spikelet=7, hair_length=0.018,
-        dryness=0.9, weathering=0.9, head_align=0.6, head_variation=0.8),
+        weathering=0.9, head_align=0.6, head_variation=0.8),
     "WIND": dict(  # 風になびく
         stem_count=22, clump_radius=0.22, height=1.7, height_var=0.15, spread=10,
         stem_bend=0.3, wind_strength=0.9, leaf_per_stem=3, leaf_length=0.6,
@@ -892,7 +955,7 @@ PRESETS = {
         basal_leaf_count=30, head_length=0.25, raceme_count=16, raceme_length=0.2,
         raceme_spread=8, raceme_droop=1.1, head_droop=0.8, fluffiness=0.8,
         spikelet_count=26, hairs_per_spikelet=8, hair_length=0.022,
-        dryness=0.35, weathering=0.4, head_align=1.0, head_variation=0.45),
+        weathering=0.4, head_align=1.0, head_variation=0.45),
     "SINGLE": dict(  # 一輪挿し/月見用の一本
         stem_count=1, clump_radius=0.0, height=1.1, height_var=0.0, spread=0,
         stem_bend=0.25, wind_strength=0.0, leaf_per_stem=2, leaf_length=0.45,
@@ -900,7 +963,7 @@ PRESETS = {
         basal_leaf_count=0, head_length=0.26, raceme_count=18, raceme_length=0.2,
         raceme_spread=12, raceme_droop=0.9, head_droop=0.7, fluffiness=0.9,
         spikelet_count=32, hairs_per_spikelet=10, hair_length=0.022,
-        dryness=0.2, weathering=0.2, head_align=1.0, head_variation=0.3),
+        weathering=0.2, head_align=1.0, head_variation=0.3),
     "FIELD": dict(  # 大株(群生)
         stem_count=60, clump_radius=0.55, height=1.8, height_var=0.25, spread=16,
         stem_bend=0.4, wind_strength=0.25, leaf_per_stem=2, leaf_length=0.6,
@@ -908,7 +971,7 @@ PRESETS = {
         basal_leaf_count=80, head_length=0.24, raceme_count=12, raceme_length=0.18,
         raceme_spread=12, raceme_droop=0.9, head_droop=0.7, fluffiness=0.7,
         spikelet_count=18, hairs_per_spikelet=6, hair_length=0.02,
-        dryness=0.5, weathering=0.6, head_align=0.85, head_variation=0.7),
+        weathering=0.6, head_align=0.85, head_variation=0.7),
 }
 
 
@@ -922,6 +985,8 @@ def _on_preset(self, context):
             setattr(self, k, v)
     finally:
         _LOCK[0] = False
+    if self.preset in PRESET_COLORS:
+        set_material_colors(PRESET_COLORS[self.preset])
     _on_change(self, context)
 
 
@@ -997,10 +1062,10 @@ class SusukiSettings(bpy.types.PropertyGroup):
     hair_width: _f("綿毛の太さ", 0.0005, 0.00005, 0.003, unit='LENGTH', step=0.001)
     awns: BoolProperty(name="芒(のぎ)を付ける", default=True, update=_on_change)
 
-    dryness: _f("枯れ色(金→灰)", 0.15, 0.0, 1.0, "0: 晩秋の黄金色 / 1: 冬枯れの灰色",
-                subtype='FACTOR')
-    weathering: _f("風化(枯れ込み)", 0.35, 0.0, 1.0, "葉の褐変・千切れ具合", subtype='FACTOR')
-    color_variation: _f("色のばらつき", 0.12, 0.0, 0.5, subtype='FACTOR')
+    weathering: _f("葉の枯れ込み", 0.35, 0.0, 1.0,
+                   "葉が「枯れた部分の色」になり千切れる割合 (再生成で反映)", subtype='FACTOR')
+    color_variation: _f("色の個体差", 0.12, 0.0, 0.5,
+                        "茎・葉・穂ごとの濃淡のばらつき (再生成で反映)", subtype='FACTOR')
 
     join_parts: BoolProperty(name="1つのオブジェクトに結合", default=False, update=_on_change)
     wind_anim: BoolProperty(name="風アニメーション", default=False, update=_on_change,
@@ -1122,7 +1187,7 @@ class SUSUKI_OT_reset_material(bpy.types.Operator):
 
     def execute(self, context):
         mat = bpy.data.materials.get(MAT_NAME) or bpy.data.materials.new(MAT_NAME)
-        build_material_nodes(mat)
+        build_material_nodes(mat, PRESET_COLORS.get(context.scene.susuki.preset))
         return {'FINISHED'}
 
 
@@ -1188,8 +1253,8 @@ def _sub(label, idname, props, closed=True):
         bl_options=opts, draw=draw))
 
 
-class SUSUKI_PT_material(_PanelBase, bpy.types.Panel):
-    bl_label = "マテリアル"
+class SUSUKI_PT_color(_PanelBase, bpy.types.Panel):
+    bl_label = "色"
     bl_parent_id = "SUSUKI_PT_main"
 
     def draw(self, context):
@@ -1197,19 +1262,26 @@ class SUSUKI_PT_material(_PanelBase, bpy.types.Panel):
         mat = bpy.data.materials.get(MAT_NAME)
         nodes = material_nodes(mat)
         if nodes is None:
-            L.label(text="マテリアル「%s」がありません" % MAT_NAME, icon='INFO')
+            L.label(text="ススキのマテリアルがありません", icon='INFO')
             L.operator("material.susuki_reset", icon='MATERIAL')
-            return
-        hsv, fade, bsdf = nodes
+        else:
+            L.label(text="すぐ反映 (全部の株に共通)")
+            col = L.column(align=True)
+            col.prop(nodes["Susuki_Color_Leaf"].outputs[0], "default_value", text="葉・茎の色")
+            col.prop(nodes["Susuki_Color_Dead"].outputs[0], "default_value", text="枯れた部分の色")
+            col.prop(nodes["Susuki_Color_Head"].outputs[0], "default_value", text="穂の色")
+            col = L.column(align=True)
+            col.prop(nodes["Susuki_Bright"].inputs[1], "default_value", text="明るさ")
+            col.prop(_sock(nodes["Susuki_Shade"], "Factor_Float"), "default_value", text="濃淡")
+            col.prop(nodes["Susuki_BSDF"].inputs["Roughness"], "default_value", text="ざらつき")
+            col.prop(_sock(nodes["Susuki_Fade"], "Factor_Float"), "default_value", text="綿毛の透け")
+            L.operator("material.susuki_reset", icon='FILE_REFRESH')
+        s = context.scene.susuki
+        L.separator()
+        L.label(text="生成時 (再生成で反映)")
         col = L.column(align=True)
-        col.prop(hsv.inputs["Hue"], "default_value", text="色相")
-        col.prop(hsv.inputs["Saturation"], "default_value", text="彩度")
-        col.prop(hsv.inputs["Value"], "default_value", text="明るさ")
-        col = L.column(align=True)
-        col.prop(bsdf.inputs["Roughness"], "default_value", text="ざらつき(粗さ)")
-        col.prop(_sock(fade, "Factor_Float"), "default_value", text="綿毛の透け")
-        L.operator("material.susuki_reset", icon='FILE_REFRESH')
-        L.label(text="※株全体の色合いは「色・枯れ具合」で", icon='INFO')
+        col.prop(s, "weathering")
+        col.prop(s, "color_variation")
 
 
 SUB_PANELS = [
@@ -1229,10 +1301,8 @@ SUB_PANELS = [
     _sub("風", "SUSUKI_PT_wind",
          ["wind_direction", "wind_strength", None, "wind_anim",
           "wind_anim_strength", "wind_anim_speed"]),
-    _sub("色・枯れ具合", "SUSUKI_PT_color",
-         ["dryness", "weathering", "color_variation"]),
+    SUSUKI_PT_color,
     _sub("出力", "SUSUKI_PT_output", ["join_parts"]),
-    SUSUKI_PT_material,
 ]
 
 
