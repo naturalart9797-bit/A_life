@@ -2,20 +2,16 @@
 """White Clover (Trifolium repens / シロツメクサ) procedural generator for Blender.
 
 Geometry is produced by the pure-Python ``build_clover`` function (no bpy
-needed), and turned into a single mesh object with three material slots:
-0 = leaf, 1 = stem (stolon / petiole / peduncle), 2 = flower.
-
-Per-vertex float attributes written to the mesh (usable in shaders):
-    clover_mask  white V-shaped "chevron" mark on the leaflets (0..1)
-    part_t       position along a tube (0 = base, 1 = tip)
-    age          floret age (0 = fresh white, 1 = withered brown)
-    variation    random value per leaf / flower head (0..1)
+needed), and turned into a single mesh object with ONE material
+("Clover").  All colours (leaf green, white leaf mark, stems, white / pink
+florets, withered brown florets) are baked into the colour attribute "Col",
+which the material reads with a single Color Attribute node.
 """
 
 bl_info = {
     "name": "White Clover Generator (シロツメクサ)",
     "author": "A_life",
-    "version": (1, 1, 0),
+    "version": (1, 2, 0),
     "blender": (3, 0, 0),
     "location": "View3D > Sidebar (N) > Clover  /  Add > Mesh > シロツメクサ",
     "description": "シロツメクサ（白詰草）を手続き的に生成します",
@@ -575,137 +571,82 @@ def build_clover(params=None):
 # Blender side: materials, mesh object, operator, UI
 # ---------------------------------------------------------------------------
 
-def _set_input(node, names, value):
-    for name in names:
-        if name in node.inputs:
-            node.inputs[name].default_value = value
-            return True
-    return False
+LEAF_DARK = (0.035, 0.13, 0.02)
+LEAF_LIGHT = (0.07, 0.19, 0.03)
+LEAF_MARK = (0.32, 0.45, 0.26)
+STEM_A = (0.12, 0.22, 0.06)
+STEM_B = (0.2, 0.2, 0.07)
+CALYX = (0.18, 0.3, 0.08)
+PETAL_WHITE = (0.85, 0.85, 0.8)
+PETAL_PINK = (0.8, 0.5, 0.55)
+WITHERED = (0.35, 0.22, 0.1)
 
 
-def _socket(nodes, links, value, target):
-    if isinstance(value, tuple):
-        target.default_value = value if len(value) == 4 else (*value, 1.0)
-    else:
-        links.new(value, target)
+def _mix3(a, b, t):
+    return (a[0] + (b[0] - a[0]) * t,
+            a[1] + (b[1] - a[1]) * t,
+            a[2] + (b[2] - a[2]) * t)
 
 
-def _mix_rgb(nodes, links, fac, a, b):
-    """Colour mix that works with both the new Mix node and legacy MixRGB."""
-    try:
-        node = nodes.new("ShaderNodeMix")
-        node.data_type = "RGBA"
-        fac_in = [s for s in node.inputs if s.name == "Factor" and s.type == "VALUE"][0]
-        in_a = [s for s in node.inputs if s.name == "A" and s.type == "RGBA"][0]
-        in_b = [s for s in node.inputs if s.name == "B" and s.type == "RGBA"][0]
-        out = [s for s in node.outputs if s.name == "Result" and s.type == "RGBA"][0]
-    except (RuntimeError, IndexError, TypeError):
-        node = nodes.new("ShaderNodeMixRGB")
-        fac_in, in_a, in_b = node.inputs["Fac"], node.inputs["Color1"], node.inputs["Color2"]
-        out = node.outputs["Color"]
-    if isinstance(fac, float):
-        fac_in.default_value = fac
-    else:
-        links.new(fac, fac_in)
-    _socket(nodes, links, a, in_a)
-    _socket(nodes, links, b, in_b)
+def vertex_colors(mb):
+    """Bake every colour into one per-vertex RGBA list (linear)."""
+    vert_mat = [MAT_STEM] * len(mb.verts)
+    for face, mat in zip(mb.faces, mb.mats):
+        for vi in face:
+            vert_mat[vi] = mat
+    at = mb.attrs
+    out = []
+    for i, mat in enumerate(vert_mat):
+        var = at["variation"][i]
+        if mat == MAT_LEAF:
+            col = _mix3(_mix3(LEAF_DARK, LEAF_LIGHT, var), LEAF_MARK, at["clover_mask"][i])
+        elif mat == MAT_FLOWER:
+            t = at["part_t"][i]
+            pink = 0.35 * (1.0 - smoothstep(0.45, 0.95, t))
+            petal = _mix3(PETAL_WHITE, PETAL_PINK, pink)
+            fresh = _mix3(CALYX, petal, smoothstep(0.3, 0.45, t))
+            col = _mix3(fresh, WITHERED, at["age"][i])
+        else:
+            col = _mix3(STEM_A, STEM_B, var)
+        out.append((col[0], col[1], col[2], 1.0))
     return out
 
 
-def _attr(nodes, name):
-    node = nodes.new("ShaderNodeAttribute")
-    node.attribute_name = name
-    return node.outputs["Fac"]
+COLOR_ATTR = "Col"
+MATERIAL_NAME = "Clover"
 
 
-def _map_range(nodes, links, src, f0, f1, t0, t1):
-    node = nodes.new("ShaderNodeMapRange")
-    node.clamp = True
-    links.new(src, node.inputs["Value"])
-    node.inputs["From Min"].default_value = f0
-    node.inputs["From Max"].default_value = f1
-    node.inputs["To Min"].default_value = t0
-    node.inputs["To Max"].default_value = t1
-    return node.outputs["Result"]
-
-
-def _new_material(name, translucency, roughness):
-    mat = bpy.data.materials.new(name)
+def get_material():
+    """One simple material: Color Attribute -> Principled BSDF."""
+    mat = bpy.data.materials.get(MATERIAL_NAME)
+    if mat is not None:
+        return mat
+    mat = bpy.data.materials.new(MATERIAL_NAME)
     try:
         mat.use_nodes = True  # deprecated (always on) in Blender 5.x
     except (AttributeError, TypeError):
         pass
     nodes, links = mat.node_tree.nodes, mat.node_tree.links
-    nodes.clear()
-    out = nodes.new("ShaderNodeOutputMaterial")
-    out.location = (600, 0)
-    bsdf = nodes.new("ShaderNodeBsdfPrincipled")
-    bsdf.location = (100, 100)
-    _set_input(bsdf, ("Roughness",), roughness)
-    trans = nodes.new("ShaderNodeBsdfTranslucent")
-    trans.location = (100, -300)
-    mix = nodes.new("ShaderNodeMixShader")
-    mix.location = (400, 0)
-    mix.inputs[0].default_value = translucency
-    links.new(bsdf.outputs[0], mix.inputs[1])
-    links.new(trans.outputs[0], mix.inputs[2])
-    links.new(mix.outputs[0], out.inputs["Surface"])
-    try:
-        mat.blend_method = "OPAQUE"
-    except (AttributeError, TypeError):
-        pass
-    return mat, nodes, links, bsdf, trans
-
-
-def get_materials():
-    mats = []
-
-    name = "Clover_Leaf"
-    mat = bpy.data.materials.get(name)
-    if mat is None:
-        mat, nodes, links, bsdf, trans = _new_material(name, 0.25, 0.42)
-        mask = _attr(nodes, "clover_mask")
-        var = _attr(nodes, "variation")
-        green = _mix_rgb(nodes, links, var, (0.035, 0.13, 0.02), (0.07, 0.19, 0.03))
-        col = _mix_rgb(nodes, links, mask, green, (0.32, 0.45, 0.26))
-        links.new(col, bsdf.inputs["Base Color"])
-        links.new(col, trans.inputs["Color"])
-        mat.diffuse_color = (0.05, 0.16, 0.03, 1.0)
-    mats.append(mat)
-
-    name = "Clover_Stem"
-    mat = bpy.data.materials.get(name)
-    if mat is None:
-        mat, nodes, links, bsdf, trans = _new_material(name, 0.15, 0.5)
-        var = _attr(nodes, "variation")
-        col = _mix_rgb(nodes, links, var, (0.12, 0.22, 0.06), (0.2, 0.2, 0.07))
-        links.new(col, bsdf.inputs["Base Color"])
-        links.new(col, trans.inputs["Color"])
-        mat.diffuse_color = (0.15, 0.22, 0.07, 1.0)
-    mats.append(mat)
-
-    name = "Clover_Flower"
-    mat = bpy.data.materials.get(name)
-    if mat is None:
-        mat, nodes, links, bsdf, trans = _new_material(name, 0.3, 0.55)
-        part = _attr(nodes, "part_t")
-        age = _attr(nodes, "age")
-        white_f = _map_range(nodes, links, part, 0.3, 0.45, 0.0, 1.0)
-        pink_f = _map_range(nodes, links, part, 0.45, 0.95, 0.35, 0.0)
-        petal = _mix_rgb(nodes, links, pink_f, (0.85, 0.85, 0.8), (0.8, 0.5, 0.55))
-        fresh = _mix_rgb(nodes, links, white_f, (0.18, 0.3, 0.08), petal)
-        col = _mix_rgb(nodes, links, age, fresh, (0.35, 0.22, 0.1))
-        links.new(col, bsdf.inputs["Base Color"])
-        links.new(col, trans.inputs["Color"])
-        mat.diffuse_color = (0.85, 0.85, 0.8, 1.0)
-    mats.append(mat)
-    return mats
+    bsdf = next((n for n in nodes if n.type == "BSDF_PRINCIPLED"), None)
+    if bsdf is None:
+        nodes.clear()
+        out = nodes.new("ShaderNodeOutputMaterial")
+        out.location = (300, 0)
+        bsdf = nodes.new("ShaderNodeBsdfPrincipled")
+        links.new(bsdf.outputs[0], out.inputs["Surface"])
+    if "Roughness" in bsdf.inputs:
+        bsdf.inputs["Roughness"].default_value = 0.5
+    col = nodes.new("ShaderNodeVertexColor")
+    col.layer_name = COLOR_ATTR
+    col.location = (bsdf.location.x - 300, bsdf.location.y)
+    links.new(col.outputs["Color"], bsdf.inputs["Base Color"])
+    mat.diffuse_color = (0.1, 0.25, 0.06, 1.0)
+    return mat
 
 
 def create_mesh(name, mb):
     me = bpy.data.meshes.new(name)
     me.from_pydata(mb.verts, [], mb.faces)
-    me.polygons.foreach_set("material_index", mb.mats)
     try:
         me.polygons.foreach_set("use_smooth", [True] * len(mb.faces))
     except (AttributeError, TypeError, RuntimeError):
@@ -719,9 +660,16 @@ def create_mesh(name, mb):
         flat.extend(mb.uvs[vi])
     uv_layer.data.foreach_set("uv", flat)
 
-    for attr_name in ATTR_NAMES:
-        attr = me.attributes.new(attr_name, "FLOAT", "POINT")
-        attr.data.foreach_set("value", mb.attrs[attr_name])
+    attr = me.attributes.new(COLOR_ATTR, "FLOAT_COLOR", "POINT")
+    flat = []
+    for c in vertex_colors(mb):
+        flat.extend(c)
+    attr.data.foreach_set("color", flat)
+    try:
+        me.color_attributes.active_color = attr
+        me.color_attributes.render_color_index = me.color_attributes.active_color_index
+    except (AttributeError, TypeError):
+        pass
 
     me.validate(clean_customdata=False)
     me.update()
@@ -838,8 +786,7 @@ if bpy is not None:
             mb = build_clover(params)
             me = create_mesh("WhiteClover", mb)
             if self.use_materials:
-                for mat in get_materials():
-                    me.materials.append(mat)
+                me.materials.append(get_material())
 
             obj = bpy.data.objects.new("WhiteClover", me)
             context.collection.objects.link(obj)
