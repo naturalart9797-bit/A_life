@@ -1,9 +1,9 @@
 schema_version = "1.0.0"
 
 id = "dry_grass"
-version = "2.3.0"
-name = "Dry Grass Generator"
-tagline = "Generate cogongrass-like grass clumps with autumn red tips"
+version = "3.0.0"
+name = "Dry Grass Generator (Chigaya)"
+tagline = "Generate cogongrass clumps with colors set in the sidebar"
 maintainer = "A_life"
 type = "add-on"
 

@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: MIT
 """
-乾燥地の草ジェネレーター (Dry Grass Generator) for Blender
+チガヤ ジェネレーター (Dry Grass Generator) for Blender
 
-乾燥地に生える、ほどよくまばらな草の株を 1 株ずつ軽いメッシュとして生成する Blender アドオン。
-葉は自重でしなって弧を描く。株は 3D カーソルの位置に、根元を原点にした
-1 つのオブジェクトとして置かれるので、そのままコピーして好きな場所に配置できる。
+秋のチガヤ (Imperata cylindrica) のような草を 1 株ずつ軽いメッシュとして生成する Blender アドオン。
+葉は鞘に包まれて立ち上がり、途中から開いて先だけ自重でしなる。
+色はマテリアルの「根元 → 葉先」のグラデーションで決まり、サイドバーから直接編集できる。
 
 使い方:
   * ドラッグ&ドロップ: 拡張機能の zip を Blender のウィンドウにドロップ (Blender 4.2 以降)
@@ -16,12 +16,12 @@
 """
 
 bl_info = {
-    "name": "Dry Grass Generator (乾燥地の草)",
+    "name": "Dry Grass Generator (チガヤ)",
     "author": "A_life",
-    "version": (2, 3, 0),
+    "version": (3, 0, 0),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > 乾燥草",
-    "description": "自重でしなる葉をもつ、乾燥地の草を 1 株ずつ軽いメッシュで生成する",
+    "description": "秋のチガヤのような草を 1 株ずつ軽いメッシュで生成する。色はサイドバーのグラデーションで設定",
     "category": "Add Mesh",
 }
 
@@ -37,7 +37,7 @@ UP = Vector((0.0, 0.0, 1.0))
 
 
 # ---------------------------------------------------------------------------
-# 設定値 (PropertyGroup とスクリプト用デフォルトで共有)
+# 設定値 (形だけ。色はマテリアルで設定する)
 # ---------------------------------------------------------------------------
 
 # name: (type, default, min, max, label, description)
@@ -47,22 +47,19 @@ SETTINGS = {
     # 形
     "height": ("float", 0.55, 0.05, 3.0, "葉の長さ", "いちばん長い葉のおおよその長さ (m)"),
     "blade_count": ("int", 14, 1, 200, "葉の数", "1 株の葉の数"),
-    "shoots": ("int", 5, 1, 20, "芽の数", "葉をまとめて出す芽 (分げつ) の数。葉は芽ごとに左右交互に出る"),
-    "blade_width": ("float", 0.007, 0.001, 0.1, "葉の幅", "葉の最大幅 (m)"),
-    "spread": ("float", 9.0, 0.0, 85.0, "傾き", "芽と葉が垂直から傾く角度の目安 (度)"),
-    "base_radius": ("float", 0.1, 0.0, 1.0, "株元の半径", "芽が生え出る範囲の半径 (m)。チガヤは地下茎で広がるので芽が散らばる"),
-    "variation": ("float", 0.7, 0.0, 1.0, "ばらつき", "葉ごとの長さ・傾き・しなり・曲がりのばらつき"),
+    "shoots": ("int", 5, 1, 30, "芽の数", "葉をまとめて出す芽の数。葉は芽ごとに鞘から左右交互に出る"),
+    "base_radius": ("float", 0.1, 0.0, 1.0, "広がる範囲", "芽が散らばる範囲の半径 (m)。チガヤは地下茎で広がる"),
+    "blade_width": ("float", 0.008, 0.001, 0.1, "葉の幅", "葉の最大幅 (m)"),
+    "sheath": ("float", 0.15, 0.0, 0.5, "鞘の高さ", "葉が鞘に包まれて束のまま立ち上がる高さ (葉の長さに対する割合)"),
+    "spread": ("float", 12.0, 0.0, 85.0, "葉の開き", "鞘から出た葉が垂直から開く角度 (度)"),
+    "variation": ("float", 0.7, 0.0, 1.0, "ばらつき", "葉ごとの長さ・開き・しなり・曲がりのばらつき"),
     # しなり
-    "droop": ("float", 0.3, 0.0, 4.0, "しなり (重力)", "葉が自重で垂れる強さ。傾いた葉ほど、先へ行くほど垂れる"),
+    "droop": ("float", 0.35, 0.0, 4.0, "しなり (重力)", "葉先が自重で垂れる強さ。傾いた葉ほど、先へ行くほど垂れる"),
+    "kink_ratio": ("float", 0.15, 0.0, 1.0, "折れた葉の割合", "途中でカクッと折れ曲がって垂れた葉の割合"),
     "twist": ("float", 0.4, 0.0, 2.0, "ねじれ", "葉が長さ方向にねじれる量"),
-    "fold": ("float", 0.15, 0.0, 1.0, "葉の折れ (V字)", "葉が中央の脈で V 字に折れる深さ (0 で平ら)"),
-    "segments": ("int", 12, 3, 40, "葉の分割数", "1 枚の葉の長さ方向の分割数。小さいほど軽いがカクカクする"),
-    # 色
-    "green": ("float", 0.6, 0.0, 1.0, "緑の残り", "葉の緑の濃さ (0 で麦わら色、1 で緑)"),
-    "autumn": ("float", 0.7, 0.0, 1.0, "紅葉", "葉先から赤く色づく長さの割合 (チガヤの秋の色)。外側の古い葉ほど赤い"),
-    "midrib": ("float", 0.2, 0.0, 1.0, "中央脈の白さ", "葉の中央を通る白っぽい脈の強さ"),
-    "tip_dry": ("float", 0.08, 0.0, 1.0, "葉先の枯れ", "葉先から枯れて色が抜けている長さの割合"),
-    "dead_ratio": ("float", 0.08, 0.0, 1.0, "枯れ葉の割合", "灰色に枯れて垂れた葉の割合"),
+    "fold": ("float", 0.3, 0.0, 1.0, "葉の折れ (V字)", "葉が中央の脈で V 字に折れる深さ。先へ行くほど平らになる"),
+    "segments": ("int", 16, 4, 48, "葉の分割数", "1 枚の葉の長さ方向の分割数。小さいほど軽いがカクカクする"),
+    "dead_ratio": ("float", 0.08, 0.0, 1.0, "枯れ葉の割合", "枯れ葉の色になる葉の割合 (色はマテリアル欄の「枯れ葉の色」)"),
     # 風
     "wind": ("float", 0.0, 0.0, 3.0, "風", "葉が風下へなびく強さ"),
     "wind_dir": ("float", 0.0, -180.0, 180.0, "風向き", "風が吹いていく方向 (度、+X が 0)"),
@@ -80,31 +77,8 @@ def default_settings(**overrides):
     return ns
 
 
-# ---------------------------------------------------------------------------
-# 色 (リニア RGB)。頂点カラー属性 GrassColor に書き、マテリアルがそれを読む
-# ---------------------------------------------------------------------------
-
-COL_GREEN = Vector((0.085, 0.12, 0.045))
-COL_SAGE = Vector((0.16, 0.17, 0.10))
-COL_STRAW = Vector((0.46, 0.36, 0.18))
-COL_TIP = Vector((0.58, 0.48, 0.30))
-COL_DEAD = Vector((0.30, 0.28, 0.24))
-COL_RED = Vector((0.26, 0.016, 0.014))      # チガヤの紅葉
-COL_MIDRIB = Vector((0.55, 0.53, 0.42))    # 白っぽい中央脈
-
-
 def lerp(a, b, t):
     return a + (b - a) * t
-
-
-def smoothstep(e0, e1, x):
-    t = min(1.0, max(0.0, (x - e0) / max(1e-6, e1 - e0)))
-    return t * t * (3.0 - 2.0 * t)
-
-
-def jitter_color(rng, c, amount=0.12):
-    v = rng.uniform(1.0 - amount, 1.0 + amount)
-    return Vector((c.x * v * rng.uniform(0.95, 1.05), c.y * v, c.z * v * rng.uniform(0.9, 1.1)))
 
 
 # ---------------------------------------------------------------------------
@@ -116,25 +90,43 @@ def any_perpendicular(v):
     return v.cross(other).normalized()
 
 
-def blade_curve(start, out, elev0, length, n, droop, wind_vec, curl=0.0):
-    """自重でしなる葉の中心線。
+def horizontal(v, fallback):
+    h = Vector((v.x, v.y, 0.0))
+    return h.normalized() if h.length > 1e-6 else fallback
 
-    角度 a は垂直からの傾き。重力によるしなりは、葉が水平に近いほど (sin a) 強く、
-    先へ行くほど (葉が細く柔らかくなるので) 強くなる。地面より下には行かない。
+
+def leaf_curve(rng, base, axis, sheath_len, ns, out, elev0, blade_len, n, droop, wind_vec, curl, kink):
+    """1 枚の葉の中心線。
+
+    1. 鞘: 芽の軸 axis に沿ってまっすぐ sheath_len だけ立ち上がる (ns 分割)
+    2. 葉身: 鞘の口から elev0 だけ開いて出て、先ほど自重でしなる (n 分割)。
+       kink = (位置, 角度) があれば、その位置でカクッと折れる
     """
-    pts = [start.copy()]
-    p = start.copy()
-    a = elev0
+    pts = [base.copy()]
+    p = base.copy()
+    for k in range(ns):
+        p = p + axis * (sheath_len / ns)
+        pts.append(p.copy())
+    # 鞘の口では芽の軸から急に開かず、2 区間かけて葉の角度に移る
+    a_axis = math.acos(max(-1.0, min(1.0, axis.dot(UP))))
+    a = a_axis
     ds = 1.0 / n
+    kinked = False
     for k in range(n):
         t = (k + 0.5) / n
-        a += droop * 3.0 * (0.1 + math.sin(max(a, 0.05))) * (0.05 + t * t * 1.5) * ds  # 根元は硬く、先ほどしなる
+        target = elev0 if k >= 2 else lerp(a_axis, elev0, (k + 1) / 3.0)
+        if k < 3:
+            a = target
+        a += droop * 3.0 * (0.1 + math.sin(max(a, 0.05))) * (0.05 + t * t * 1.5) * ds  # 根元は硬く先ほどしなる
+        if kink and not kinked and t >= kink[0]:
+            a += kink[1]
+            kinked = True
         a = min(a, math.radians(170.0))
         o = Vector((out.x * math.cos(curl * t) - out.y * math.sin(curl * t),
                     out.x * math.sin(curl * t) + out.y * math.cos(curl * t), 0.0))  # 横へゆるく曲がる
         d = UP * math.cos(a) + o * math.sin(a) + wind_vec * (t * t)
         d.normalize()
-        p = p + d * (length / n)
+        p = p + d * (blade_len / n)
         if p.z < 0.0:
             p.z = 0.0  # 地面に着いたら横たわる
         pts.append(p.copy())
@@ -150,14 +142,29 @@ def tangents_of(pts):
     return out
 
 
+# 頂点属性 (マテリアルが読む)
+ATTR_T = "grass_t"        # 葉の付け根 0 → 葉先 1
+ATTR_RAND = "grass_rand"  # 葉ごとの色のずれ (-0.5..0.5、外側の古い葉ほど大きい)
+ATTR_DEAD = "grass_dead"  # 枯れ葉なら 1
+ATTR_MID = "grass_mid"    # 中央脈で 1、縁で 0
+
+
 class MeshBuilder:
     def __init__(self):
         self.verts = []
-        self.cols = []
         self.faces = []
+        self.attrs = {ATTR_T: [], ATTR_RAND: [], ATTR_DEAD: [], ATTR_MID: []}
 
-    def add_blade(self, pts, widths, side0, twist, fold, cols, midrib=0.0):
-        """中央の脈で浅く V 字に折れた葉 (3 頂点 × 行)。先端は 1 点にすぼめる。"""
+    def _vert(self, co, t, rand, dead, mid):
+        self.verts.append(co)
+        a = self.attrs
+        a[ATTR_T].append(t)
+        a[ATTR_RAND].append(rand)
+        a[ATTR_DEAD].append(dead)
+        a[ATTR_MID].append(mid)
+
+    def add_leaf(self, pts, widths, folds, side0, twist, rand, dead):
+        """中央の脈で V 字に折れた葉 (3 頂点 × 行)。先端は 1 点にすぼめる。"""
         o = len(self.verts)
         n = len(pts)
         tans = tangents_of(pts)
@@ -169,14 +176,12 @@ class MeshBuilder:
             side = Quaternion(tan, twist * t) @ side
             nrm = tan.cross(side)
             hw = widths[i] * 0.5
-            lift = nrm * (widths[i] * fold * 0.5)
+            lift = nrm * (widths[i] * folds[i] * 0.5)
             p = pts[i]
             for j, q in enumerate((p - side * hw + lift, p, p + side * hw + lift)):
                 q.z = max(q.z, 0.0)
-                self.verts.append(q)
-                self.cols.append(lerp(cols[i], COL_MIDRIB, midrib) if j == 1 else cols[i])
-        self.verts.append(pts[-1].copy())
-        self.cols.append(cols[-1])
+                self._vert(q, t, rand, dead, 1.0 if j == 1 else 0.0)
+        self._vert(pts[-1].copy(), 1.0, rand, dead, 0.0)
         rows = n - 1
         for i in range(rows - 1):
             a, b = o + i * 3, o + (i + 1) * 3
@@ -195,136 +200,207 @@ def build_mesh(s):
     spread = math.radians(s.spread)
     v = s.variation
     n = s.segments
+    ns = 3 if s.sheath > 0 else 0
     # 株全体が少し片側に傾く (完全な放射状にしない)
     lean_az = rng.uniform(0.0, math.tau)
     lean = Vector((math.cos(lean_az), math.sin(lean_az), 0.0)) * (rng.uniform(0.0, 0.35) * v)
-    # 芽 (分げつ): それぞれ株元の別の場所から、別の向きへ少し傾いて立つ
+    # 芽: 地下茎から散らばって出る。それぞれ少し傾いた軸をもち、その中で葉が左右交互に出る
     shoots = []
     for _ in range(max(1, s.shoots)):
         r = math.sqrt(rng.random()) * s.base_radius
         az = rng.uniform(0.0, math.tau)
         pos = Vector((math.cos(az), math.sin(az), 0.0)) * r
-        tilt_dir = Vector((math.cos(az), math.sin(az), 0.0)) * rng.uniform(0.2, 1.0) + lean
-        tilt_dir = tilt_dir.normalized() if tilt_dir.length > 1e-6 else Vector((1.0, 0.0, 0.0))
+        tilt = Vector((math.cos(az), math.sin(az), 0.0)) * rng.uniform(0.0, 0.15) + lean * 0.3 \
+            + Vector((rng.gauss(0, 1), rng.gauss(0, 1), 0.0)) * 0.05 * v
+        axis = (UP + tilt).normalized()
         plane = rng.uniform(0.0, math.pi)  # 葉が左右交互に並ぶ面の向き
-        shoots.append([pos, tilt_dir, plane, rng.uniform(0.6, 1.0), 0])
+        sheath = s.height * s.sheath * lerp(1.0, rng.uniform(0.6, 1.4), v)
+        shoots.append({"pos": pos, "axis": axis, "plane": plane, "vigor": rng.uniform(0.6, 1.0),
+                       "sheath": sheath, "k": 0})
     for b in range(s.blade_count):
         sh = shoots[b % len(shoots)] if b < len(shoots) else rng.choice(shoots)
-        pos, tilt_dir, plane, vigor, k = sh
-        sh[4] += 1
+        k = sh["k"]
+        sh["k"] += 1
         dead = rng.random() < s.dead_ratio
-        # 芽の中で外側 (古い) の葉ほど長く・よく傾き・垂れる。内側の若い葉は短く立つ
-        age = 1.0 / (1.0 + k * 0.6) if k else 1.0
+        # 芽の外側 (古い) の葉ほど長く・よく開き・垂れ、鞘の低い位置から出る。内側の若い葉は短く立つ
+        age = 1.0 / (1.0 + k * 0.5)
+        sheath_len = sh["sheath"] * (0.55 + 0.6 * (1.0 - age))
         side = 1.0 if k % 2 == 0 else -1.0
-        pdir = Vector((math.cos(plane), math.sin(plane), 0.0)) * side
-        out = (tilt_dir * 0.6 + pdir * age + Vector((rng.gauss(0, 1), rng.gauss(0, 1), 0.0)) * 0.3 * v)
-        out = out.normalized() if out.length > 1e-6 else tilt_dir
-        elev0 = spread * (0.3 + 0.9 * age) * lerp(1.0, rng.uniform(0.2, 1.8), v)
-        lf = lerp(1.0, rng.uniform(0.35, 1.0), v) * vigor * (0.55 + 0.45 * age)
-        length = s.height * lf
-        droop = s.droop * lerp(1.0, rng.uniform(0.2, 1.8), v) * (0.6 + 0.6 * age) * (1.6 if dead else 1.0)
-        curl = rng.gauss(0.0, 0.5) * v
-        base = pos + UP * (s.height * 0.04 * (1.0 - age) * rng.random())  # 若い葉は鞘の少し上から出る
-        pts = blade_curve(base, out, elev0, length, n, droop, wind * (0.5 if dead else 1.0), curl)
-        # 幅: 付け根で細く、3 割ほどで最大、先へ向かってとがる
-        width = s.blade_width * lerp(1.0, rng.uniform(0.6, 1.25), v) * (0.75 + 0.25 * age)
-        widths = [width * min(1.0, 0.4 + 2.0 * (i / n)) * (1.0 - i / n) ** 0.7 for i in range(n + 1)]
-        # 色
-        if dead:
-            body = jitter_color(rng, COL_DEAD)
-        else:
-            g = min(1.0, max(0.0, s.green * rng.uniform(0.6, 1.3)))
-            body = jitter_color(rng, lerp(lerp(COL_STRAW, COL_SAGE, min(1.0, g * 2.0)), COL_GREEN, max(0.0, g * 2.0 - 1.0)))
-        dry_from = 1.0 - s.tip_dry * rng.uniform(0.6, 1.4)
-        red_from = 1.0 - s.autumn * rng.uniform(0.5, 1.4) * (0.5 + 0.7 * age)  # 外側の古い葉ほど赤い
-        red = jitter_color(rng, COL_RED, 0.25)
-        cols = []
-        for i in range(n + 1):
+        pdir = Vector((math.cos(sh["plane"]), math.sin(sh["plane"]), 0.0)) * side
+        out = horizontal(sh["axis"], pdir) * 0.4 + pdir * age \
+            + Vector((rng.gauss(0, 1), rng.gauss(0, 1), 0.0)) * 0.3 * v
+        out = horizontal(out, pdir)
+        elev0 = spread * (0.3 + 1.0 * age) * lerp(1.0, rng.uniform(0.3, 1.7), v)
+        total = s.height * lerp(1.0, rng.uniform(0.4, 1.0), v) * sh["vigor"] * (0.5 + 0.5 * age)
+        blade_len = max(total - sheath_len, total * 0.4)
+        droop = s.droop * lerp(1.0, rng.uniform(0.3, 1.7), v) * (0.6 + 0.6 * age) * (1.5 if dead else 1.0)
+        curl = rng.gauss(0.0, 0.4) * v
+        kink = None
+        if rng.random() < s.kink_ratio * (0.5 + age):
+            kink = (rng.uniform(0.3, 0.75), math.radians(rng.uniform(35.0, 80.0)))
+        pts = leaf_curve(rng, sh["pos"], sh["axis"], sheath_len, ns, out, elev0, blade_len, n, droop,
+                         wind * (0.5 if dead else 1.0), curl, kink)
+        # 幅と折れ: 鞘は細く深く折れて茎を包む。葉身は鞘の口で広がり、2 割ほどで最大、長くとがる
+        width = s.blade_width * lerp(1.0, rng.uniform(0.7, 1.2), v) * (0.7 + 0.3 * age)
+        widths, folds = [], []
+        for i in range(ns + 1):
+            widths.append(width * 0.4)
+            folds.append(1.0)
+        for i in range(1, n + 1):
             t = i / n
-            c = body
-            if not dead:
-                c = lerp(c, red, smoothstep(red_from, red_from + 0.3, t))  # 葉先から紅葉
-                c = lerp(c, COL_TIP, smoothstep(dry_from, dry_from + 0.15, t))  # いちばん先は枯れて色が抜ける
-            cols.append(c * lerp(0.45, 1.0, smoothstep(0.0, 0.25, t)))  # 株元は込み合って暗い
+            widths.append(width * min(1.0, 0.45 + 2.75 * t) * (1.0 - t) ** 0.75)
+            folds.append(s.fold * (1.0 - 0.75 * t))
+        # 色のずれ: 外側の古い葉ほど先へずれる (= 紅葉・枯れが進んで見える)
+        rand = min(0.5, max(-0.5, rng.uniform(-0.3, 0.3) + (age - 0.6) * 0.5))
         side0 = UP.cross(out)
-        mb.add_blade(pts, widths, side0, s.twist * rng.uniform(-1.0, 1.0) * 2.0, s.fold, cols,
-                     0.0 if dead else s.midrib)
+        mb.add_leaf(pts, widths, folds, side0, s.twist * rng.uniform(-1.0, 1.0) * 2.0, rand, 1.0 if dead else 0.0)
     return mb
 
 
 # ---------------------------------------------------------------------------
-# Blender オブジェクト / マテリアル
+# マテリアル: 色はここで決まり、サイドバーから直接編集する
 # ---------------------------------------------------------------------------
 
-COLOR_ATTR = "GrassColor"
-MATERIAL_NAME = "DryGrass"
+MATERIAL_NAME = "Chigaya"
+
+# 根元 → 葉先のグラデーション (位置, リニア RGB)。秋のチガヤ: 暗い根元・緑・黄緑・紅葉・枯れた先
+DEFAULT_RAMP = (
+    (0.00, (0.030, 0.040, 0.015)),
+    (0.18, (0.090, 0.130, 0.040)),
+    (0.45, (0.180, 0.160, 0.050)),
+    (0.72, (0.320, 0.030, 0.020)),
+    (0.97, (0.450, 0.340, 0.200)),
+)
+DEFAULT_DEAD = (0.30, 0.27, 0.22)
+DEFAULT_MIDRIB = (0.70, 0.66, 0.52)
+
+
+def _sock(sockets, identifier):
+    return next(x for x in sockets if x.identifier == identifier)
 
 
 def get_material():
-    """シンプルなマテリアル: 頂点カラー → 色相/彩度/明度 → プリンシプル BSDF。
-    全株で共有するので、色相・彩度・明るさ・粗さを変えるとすべての株に反映される。
-    同名のマテリアルがあればそれを使う。"""
+    """チガヤのマテリアル。全株で共有。同名のマテリアルがあればそれを使う。
+
+    色 = グラデーション(葉の付け根 0 → 葉先 1、葉ごとに少しずらす) → 枯れ葉の色 → 中央脈の色 → BSDF
+    """
     mat = bpy.data.materials.get(MATERIAL_NAME)
     if mat is not None:
         return mat
     mat = bpy.data.materials.new(MATERIAL_NAME)
-    mat.diffuse_color = (*COL_STRAW, 1.0)
+    mat.diffuse_color = (*DEFAULT_RAMP[2][1], 1.0)
     if mat.node_tree is None:
         mat.use_nodes = True
     nt = mat.node_tree
     nt.nodes.clear()
-    attr = nt.nodes.new("ShaderNodeAttribute")
-    attr.attribute_name = COLOR_ATTR
-    attr.location = (-500, 0)
-    hsv = nt.nodes.new("ShaderNodeHueSaturation")
-    hsv.name = hsv.label = "GrassHSV"
-    hsv.location = (-250, 0)
+
+    def attr(name, label, y):
+        node = nt.nodes.new("ShaderNodeAttribute")
+        node.attribute_name = name
+        node.label = label
+        node.location = (-1000, y)
+        return node.outputs["Fac"]
+
+    t = attr(ATTR_T, "付け根→葉先", 200)
+    rand = attr(ATTR_RAND, "葉ごとのずれ", 50)
+    dead = attr(ATTR_DEAD, "枯れ葉", -150)
+    mid = attr(ATTR_MID, "中央脈", -350)
+
+    shift = nt.nodes.new("ShaderNodeMath")
+    shift.name = "GrassVariation"
+    shift.label = "色のばらつき"
+    shift.operation = "MULTIPLY_ADD"
+    shift.use_clamp = True
+    shift.inputs[1].default_value = 0.35
+    shift.location = (-750, 150)
+    nt.links.new(rand, shift.inputs[0])
+    nt.links.new(t, shift.inputs[2])
+
+    ramp = nt.nodes.new("ShaderNodeValToRGB")
+    ramp.name = "GrassRamp"
+    ramp.label = "根元 → 葉先の色"
+    ramp.location = (-550, 200)
+    els = ramp.color_ramp.elements
+    while len(els) < len(DEFAULT_RAMP):
+        els.new(0.5)
+    for el, (pos, col) in zip(els, DEFAULT_RAMP):
+        el.position = pos
+        el.color = (*col, 1.0)
+    nt.links.new(shift.outputs[0], ramp.inputs["Fac"])
+
+    mix_dead = nt.nodes.new("ShaderNodeMix")
+    mix_dead.name = "GrassDead"
+    mix_dead.label = "枯れ葉の色"
+    mix_dead.data_type = "RGBA"
+    mix_dead.location = (-200, 100)
+    _sock(mix_dead.inputs, "B_Color").default_value = (*DEFAULT_DEAD, 1.0)
+    nt.links.new(dead, _sock(mix_dead.inputs, "Factor_Float"))
+    nt.links.new(ramp.outputs["Color"], _sock(mix_dead.inputs, "A_Color"))
+
+    mid_amt = nt.nodes.new("ShaderNodeMath")
+    mid_amt.name = "GrassMidribAmount"
+    mid_amt.label = "中央脈の強さ"
+    mid_amt.operation = "MULTIPLY"
+    mid_amt.use_clamp = True
+    mid_amt.inputs[1].default_value = 0.25
+    mid_amt.location = (-200, -250)
+    nt.links.new(mid, mid_amt.inputs[0])
+
+    mix_mid = nt.nodes.new("ShaderNodeMix")
+    mix_mid.name = "GrassMidrib"
+    mix_mid.label = "中央脈の色"
+    mix_mid.data_type = "RGBA"
+    mix_mid.location = (50, 0)
+    _sock(mix_mid.inputs, "B_Color").default_value = (*DEFAULT_MIDRIB, 1.0)
+    nt.links.new(mid_amt.outputs[0], _sock(mix_mid.inputs, "Factor_Float"))
+    nt.links.new(_sock(mix_dead.outputs, "Result_Color"), _sock(mix_mid.inputs, "A_Color"))
+
     bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
     bsdf.name = "GrassBSDF"
-    bsdf.location = (0, 0)
+    bsdf.location = (300, 0)
     bsdf.inputs["Roughness"].default_value = 0.6
+    nt.links.new(_sock(mix_mid.outputs, "Result_Color"), bsdf.inputs["Base Color"])
     out = nt.nodes.new("ShaderNodeOutputMaterial")
-    out.location = (300, 0)
-    nt.links.new(attr.outputs["Color"], hsv.inputs["Color"])
-    nt.links.new(hsv.outputs["Color"], bsdf.inputs["Base Color"])
+    out.location = (600, 0)
     nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
     return mat
 
 
 def draw_material_controls(layout):
-    """サイドバーにマテリアルの調整項目を出す (まだ生成していなければ何も出さない)。"""
-    mat = bpy.data.materials.get(MATERIAL_NAME)
-    nt = mat.node_tree if mat else None
-    hsv = nt.nodes.get("GrassHSV") if nt else None
-    bsdf = nt.nodes.get("GrassBSDF") if nt else None
+    """サイドバーに色の設定を出す。値はマテリアルそのものを編集するので全株に反映される。"""
     box = layout.box()
-    box.label(text=f"マテリアル ({MATERIAL_NAME}、全株共通)")
-    if hsv is None or bsdf is None:
-        box.label(text="草を生成すると表示されます", icon="INFO")
+    box.label(text=f"色 (マテリアル {MATERIAL_NAME}、全株共通)", icon="MATERIAL")
+    mat = bpy.data.materials.get(MATERIAL_NAME)
+    nodes = mat.node_tree.nodes if mat and mat.node_tree else None
+    need = ("GrassRamp", "GrassVariation", "GrassDead", "GrassMidrib", "GrassMidribAmount", "GrassBSDF")
+    if nodes is None or any(nodes.get(x) is None for x in need):
+        box.label(text="草を生成すると、ここで色を設定できます", icon="INFO")
         return
+    box.label(text="根元 → 葉先の色 (色と位置をクリックで編集):")
+    box.template_color_ramp(nodes["GrassRamp"], "color_ramp", expand=True)
     col = box.column(align=True)
-    col.prop(hsv.inputs["Hue"], "default_value", text="色相")
-    col.prop(hsv.inputs["Saturation"], "default_value", text="彩度")
-    col.prop(hsv.inputs["Value"], "default_value", text="明るさ")
-    col.prop(bsdf.inputs["Roughness"], "default_value", text="粗さ")
+    col.prop(nodes["GrassVariation"].inputs[1], "default_value", text="葉ごとの色のずれ")
+    col.prop(_sock(nodes["GrassDead"].inputs, "B_Color"), "default_value", text="枯れ葉の色")
+    col.prop(_sock(nodes["GrassMidrib"].inputs, "B_Color"), "default_value", text="中央脈の色")
+    col.prop(nodes["GrassMidribAmount"].inputs[1], "default_value", text="中央脈の強さ")
+    col.prop(nodes["GrassBSDF"].inputs["Roughness"], "default_value", text="つや (粗さ)")
 
+
+# ---------------------------------------------------------------------------
+# Blender オブジェクト
+# ---------------------------------------------------------------------------
 
 def create_grass(context, s):
     """1 株を 1 つのメッシュオブジェクトとして作り、3D カーソルの位置に置いて選択する。"""
     mb = build_mesh(s)
-    me = bpy.data.meshes.new("Dry_Grass")
+    me = bpy.data.meshes.new("Chigaya")
     me.from_pydata([tuple(v) for v in mb.verts], [], mb.faces)
     me.polygons.foreach_set("use_smooth", [True] * len(mb.faces))
-    attr = me.color_attributes.new(COLOR_ATTR, "FLOAT_COLOR", "POINT")
-    flat = []
-    for col in mb.cols:
-        flat.extend((col.x, col.y, col.z, 1.0))
-    attr.data.foreach_set("color", flat)
-    me.color_attributes.active_color = attr
-    me.color_attributes.render_color_index = me.color_attributes.active_color_index
+    for name, values in mb.attrs.items():
+        me.attributes.new(name, "FLOAT", "POINT").data.foreach_set("value", values)
     me.materials.append(get_material())
     me.update()
-    obj = bpy.data.objects.new("Dry_Grass", me)
+    obj = bpy.data.objects.new("Chigaya", me)
     obj["grass_seed"] = s.seed  # どのシードで作ったかを残しておく
     collection = context.collection or context.scene.collection
     collection.objects.link(obj)
@@ -358,8 +434,8 @@ DryGrassSettings = type(
 
 class DRYGRASS_OT_add(bpy.types.Operator):
     bl_idname = "object.dry_grass_add"
-    bl_label = "草を1株生成"
-    bl_description = "3D カーソルの位置に乾燥地の草を 1 株生成する"
+    bl_label = "チガヤを1株生成"
+    bl_description = "3D カーソルの位置にチガヤを 1 株生成する"
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
@@ -369,20 +445,19 @@ class DRYGRASS_OT_add(bpy.types.Operator):
         if s.random_seed:
             s.seed = random.randint(0, 999_999)
         obj = create_grass(context, s)
-        self.report({"INFO"}, f"草を生成しました (シード {s.seed}、{len(obj.data.vertices):,} 頂点)")
+        self.report({"INFO"}, f"チガヤを生成しました (シード {s.seed}、{len(obj.data.vertices):,} 頂点)")
         return {"FINISHED"}
 
 
 PANEL_LAYOUT = (
-    ("形", ("height", "blade_count", "shoots", "blade_width", "spread", "base_radius", "variation")),
-    ("しなり", ("droop", "twist", "fold", "segments")),
-    ("色", ("green", "autumn", "midrib", "tip_dry", "dead_ratio")),
+    ("形", ("height", "blade_count", "shoots", "base_radius", "blade_width", "sheath", "spread", "variation")),
+    ("しなり", ("droop", "kink_ratio", "twist", "fold", "segments", "dead_ratio")),
     ("風", ("wind", "wind_dir")),
 )
 
 
 class DRYGRASS_PT_panel(bpy.types.Panel):
-    bl_label = "乾燥地の草"
+    bl_label = "チガヤ"
     bl_idname = "DRYGRASS_PT_panel"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
@@ -398,17 +473,17 @@ class DRYGRASS_PT_panel(bpy.types.Panel):
         row.prop(s, "seed")
         row.prop(s, "random_seed", text="", icon="FILE_REFRESH")
         layout.label(text="3D カーソルの位置に置かれます", icon="PIVOT_CURSOR")
+        draw_material_controls(layout)
         for title, names in PANEL_LAYOUT:
             box = layout.box()
             box.label(text=title)
             colm = box.column(align=True)
             for name in names:
                 colm.prop(s, name)
-        draw_material_controls(layout)
 
 
 def menu_func(self, context):
-    self.layout.operator(DRYGRASS_OT_add.bl_idname, text="乾燥地の草", icon="OUTLINER_OB_MESH")
+    self.layout.operator(DRYGRASS_OT_add.bl_idname, text="チガヤ", icon="OUTLINER_OB_MESH")
 
 
 CLASSES = (DryGrassSettings, DRYGRASS_OT_add, DRYGRASS_PT_panel)
@@ -432,8 +507,8 @@ def unregister():
 # ヘッドレス実行: blender -b -P dry_grass.py -- [options]
 # ---------------------------------------------------------------------------
 
-def setup_preview(scene, height, samples=32, resolution=1000):
-    """確認用: 砂の地面・光・カメラを置く。"""
+def setup_preview(scene, height, samples=32, resolution=1000, close=False):
+    """確認用: 地面・光・カメラを置く。"""
     world = scene.world or bpy.data.worlds.new("World")
     scene.world = world
     if world.node_tree is None:
@@ -442,28 +517,29 @@ def setup_preview(scene, height, samples=32, resolution=1000):
     bg.inputs["Color"].default_value = (0.55, 0.62, 0.72, 1.0)
     bg.inputs["Strength"].default_value = 0.8
     sun = bpy.data.objects.new("Preview_Sun", bpy.data.lights.new("Preview_Sun", "SUN"))
-    sun.data.energy = 5.0
+    sun.data.energy = 4.0
     sun.data.angle = math.radians(1.0)
-    sun.data.color = (1.0, 0.9, 0.78)
-    sun.rotation_euler = (math.radians(50), 0.0, math.radians(-35))
+    sun.data.color = (1.0, 0.88, 0.72)
+    sun.rotation_euler = (math.radians(55), 0.0, math.radians(-30))
     scene.collection.objects.link(sun)
     me = bpy.data.meshes.new("Preview_Ground")
     g = height * 60.0
     me.from_pydata([(-g, -g, 0), (g, -g, 0), (g, g, 0), (-g, g, 0)], [], [(0, 1, 2, 3)])
     ground = bpy.data.objects.new("Preview_Ground", me)
-    gm = bpy.data.materials.new("Preview_Sand")
+    gm = bpy.data.materials.new("Preview_Soil")
     if gm.node_tree is None:
         gm.use_nodes = True
     bsdf = next(n for n in gm.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
-    bsdf.inputs["Base Color"].default_value = (0.42, 0.30, 0.18, 1.0)
+    bsdf.inputs["Base Color"].default_value = (0.20, 0.15, 0.10, 1.0)
     bsdf.inputs["Roughness"].default_value = 0.95
     me.materials.append(gm)
     scene.collection.objects.link(ground)
     cam = bpy.data.objects.new("Preview_Camera", bpy.data.cameras.new("Preview_Camera"))
     cam.data.lens = 50
     h = height
-    cam.location = (h * 0.7, -h * 1.7, h * 0.55)
-    target = Vector((0, 0, h * 0.38))
+    f = 0.75 if close else 1.0
+    cam.location = (h * 0.6 * f, -h * 1.5 * f, h * 0.45 * f)
+    target = Vector((0, 0, h * 0.4))
     cam.rotation_euler = (target - cam.location).to_track_quat("-Z", "Y").to_euler()
     scene.collection.objects.link(cam)
     scene.camera = cam
@@ -477,7 +553,7 @@ def setup_preview(scene, height, samples=32, resolution=1000):
 def _cli(argv):
     import argparse
 
-    parser = argparse.ArgumentParser(prog="dry_grass.py", description="乾燥地の草を 1 株生成する")
+    parser = argparse.ArgumentParser(prog="dry_grass.py", description="チガヤを 1 株生成する")
     for name, (kind, default, *_rest) in SETTINGS.items():
         flag = "--" + name.replace("_", "-")
         if kind == "bool":
@@ -485,8 +561,9 @@ def _cli(argv):
         else:
             parser.add_argument(flag, type=int if kind == "int" else float, default=default)
     parser.add_argument("--save", help="生成後に .blend として保存するパス")
-    parser.add_argument("--render", help="確認用に砂の地面・光・カメラを置いてレンダリングする画像パス (.png)")
+    parser.add_argument("--render", help="確認用に地面・光・カメラを置いてレンダリングする画像パス (.png)")
     parser.add_argument("--samples", type=int, default=32)
+    parser.add_argument("--close", action="store_true", help="確認レンダリングのカメラを近づける")
     args = parser.parse_args(argv)
     args.random_seed = False  # CLI では指定したシードをそのまま使う
 
@@ -500,7 +577,7 @@ def _cli(argv):
     print(f"[dry_grass] {obj.name}: {len(obj.data.vertices):,} 頂点, {len(obj.data.polygons):,} 面")
 
     if args.render:
-        setup_preview(bpy.context.scene, s.height, samples=args.samples)
+        setup_preview(bpy.context.scene, s.height, samples=args.samples, close=args.close)
         bpy.context.scene.render.filepath = args.render
         bpy.ops.render.render(write_still=True)
     if args.save:
