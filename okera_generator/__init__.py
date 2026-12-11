@@ -13,7 +13,7 @@
 bl_info = {
     "name": "Okera Generator (オケラ生成)",
     "author": "Claude",
-    "version": (3, 10, 1),
+    "version": (3, 11, 0),
     "blender": (3, 4, 0),
     "location": "View3D > Add > Mesh > オケラ / サイドバー(N) > オケラ",
     "description": "キク科の多年草オケラ (Atractylodes japonica) を手続き的に生成します",
@@ -418,7 +418,7 @@ def add_leaf(bm, M, size, n_lobes, p, rng, host_r=0.0):
     arch = 0.10                               # 葉柄のゆるい反り上がり
     dr = p.leaf_droop * 0.35
     irr = p.leaf_irregularity
-    fold = 0.08
+    fold = 0.16
 
     # --- 裂片: (向き α, 長さ L, 半幅 W, 最大幅の位置)
     lobes = []
@@ -439,7 +439,7 @@ def add_leaf(bm, M, size, n_lobes, p, rng, host_r=0.0):
     # 裂片ごとの崩れ: 中肋の曲がり・左右の幅の違い・ねじれ（傾き）
     bends = [rng.uniform(-0.22, 0.22) * irr for _ in lobes]
     asym = [(1.0 + rng.uniform(-0.15, 0.15) * irr, 1.0 + rng.uniform(-0.15, 0.15) * irr) for _ in lobes]
-    tilts = [rng.uniform(-0.18, 0.18) * irr for _ in lobes]
+    tilts = [rng.uniform(-0.28, 0.28) * irr for _ in lobes]
 
     def half_width(s, W, peak):
         g = min(1.0, s / 0.28)
@@ -493,15 +493,30 @@ def add_leaf(bm, M, size, n_lobes, p, rng, host_r=0.0):
     J = 190
     tips = [l[0] + bends[i] for i, l in enumerate(lobes)]
     thetas = sorted(set([-th_max + 2 * th_max * j / J for j in range(J + 1)] + tips))
-    K = 18
+    K = 26
 
     # 葉柄の先の座標系（葉柄の接線方向）
     end = Vector((lp, 0.0, arch * lp))
     tdir = Vector((1.0, 0.0, 2.0 * arch)).normalized()
     Me = M @ frame_x(end, tdir, UP)
 
+    # 裂片ごとの立体的な崩れ（どれも大きくなめらかな変形だけで、細かいしわは作らない）
+    #   lift: 裂片全体の持ち上がり/垂れ下がり、arch: 中ほどの反り上がり、curl: 先端の垂れ、
+    #   roll: 縁の巻き（+で上、-で下）、wave: 縁のゆるい波打ち（1〜1.5 波）
+    shape3d = []
+    for _ in lobes:
+        shape3d.append(dict(
+            lift=rng.uniform(-0.18, 0.14) * (0.4 + irr),
+            arch=rng.uniform(0.05, 0.22),
+            curl=rng.uniform(0.05, 0.22) * (0.5 + irr),
+            roll=rng.uniform(-0.25, 0.3) * (0.4 + irr),
+            wav=rng.uniform(0.05, 0.12) * irr,
+            wf=rng.uniform(1.0, 1.6),
+            wph=(rng.uniform(0, 2 * math.pi), rng.uniform(0, 2 * math.pi)),
+        ))
+
     def blade_pt(theta, rho, li):
-        # 各裂片の「V 字の折れ」と「傾き」を、角度の近さで重み付けしてなめらかに混ぜる
+        # 各裂片の変形を、角度の近さで重み付けしてなめらかに混ぜる
         # （裂片の境目で切り替えると折れ目＝しわになるため）
         zs, ws = 0.0, 0.0
         for k, (alpha, L, W, peak) in enumerate(lobes):
@@ -509,12 +524,22 @@ def add_leaf(bm, M, size, n_lobes, p, rng, host_r=0.0):
             d = theta - mid
             wgt = math.exp(-(d / 0.35) ** 2) + 1e-9
             lat = rho * math.sin(d)
-            e = W * 0.3
-            zk = fold * (math.sqrt(lat * lat + e * e) - e) + tilts[k] * lat * min(1.0, rho / L)
+            sl = min(1.2, rho / L)
+            q = min(1.5, abs(lat) / W)
+            g = shape3d[k]
+            e = W * 0.35
+            zk = fold * (math.sqrt(lat * lat + e * e) - e)            # 中肋に沿った浅い谷
+            zk += tilts[k] * lat * min(1.0, sl)                       # ねじれ
+            zk += g["lift"] * rho                                     # 裂片ごとの角度の違い
+            zk += g["arch"] * L * sl * (1.0 - sl) * 0.5               # 中ほどの反り上がり
+            zk -= g["curl"] * L * sl ** 3                             # 先端の垂れ
+            zk += g["roll"] * W * q * q * sl                           # 縁の巻き
+            ph = g["wph"][0] if lat >= 0.0 else g["wph"][1]
+            zk += g["wav"] * W * q * q * math.sin(2 * math.pi * g["wf"] * sl + ph)  # 縁のゆるい波打ち
             zs += zk * wgt
             ws += wgt
-        # 葉の中心付近は折れを弱めて平らに（放射状の筋を防ぐ）
-        c = min(1.0, rho / (lmax * 0.3))
+        # 葉柄の先のごく近くだけ平らに寄せる
+        c = min(1.0, rho / (lmax * 0.15))
         z = zs / ws * (c * c * (3.0 - 2.0 * c))
         z -= dr * rho * rho / lmax
         return Me @ Vector((rho * math.cos(theta), rho * math.sin(theta), z))
