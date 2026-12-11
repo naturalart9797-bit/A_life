@@ -13,7 +13,7 @@
 bl_info = {
     "name": "Okera Generator (オケラ生成)",
     "author": "Claude",
-    "version": (3, 9, 0),
+    "version": (3, 10, 0),
     "blender": (3, 4, 0),
     "location": "View3D > Add > Mesh > オケラ / サイドバー(N) > オケラ",
     "description": "キク科の多年草オケラ (Atractylodes japonica) を手続き的に生成します",
@@ -423,14 +423,23 @@ def add_leaf(bm, M, size, n_lobes, p, rng, host_r=0.0):
     # --- 裂片: (向き α, 長さ L, 半幅 W, 最大幅の位置)
     lobes = []
     if compound:
-        lobes.append((rng.uniform(-0.06, 0.06), size * 0.75 * rng.uniform(0.9, 1.1), size * 0.15, 0.48))
+        lobes.append((rng.uniform(-0.1, 0.1) * (0.5 + irr), size * 0.75 * rng.uniform(0.88, 1.1),
+                      size * 0.15 * rng.uniform(0.85, 1.15), rng.uniform(0.42, 0.55)))
         for i in range((n_lobes - 1) // 2):
             for side in (-1.0, 1.0):
                 k = 0.80 ** (i + 1)
-                lobes.append((math.radians(55.0 + 32.0 * i + rng.uniform(-5, 5)) * side,
-                              size * 0.64 * k * rng.uniform(0.9, 1.08), size * 0.125 * k, 0.5))
+                lobes.append((math.radians(55.0 + 32.0 * i + rng.uniform(-10, 10) * irr) * side,
+                              size * 0.64 * k * rng.uniform(1.0 - 0.2 * irr, 1.0 + 0.12 * irr),
+                              size * 0.125 * k * rng.uniform(1.0 - 0.18 * irr, 1.0 + 0.15 * irr),
+                              rng.uniform(0.42, 0.58)))
     else:
-        lobes.append((rng.uniform(-0.06, 0.06), size * 0.85 * rng.uniform(0.9, 1.1), size * 0.19, 0.42))
+        lobes.append((rng.uniform(-0.1, 0.1) * (0.5 + irr), size * 0.85 * rng.uniform(0.88, 1.1),
+                      size * 0.19 * rng.uniform(0.85, 1.15), rng.uniform(0.36, 0.5)))
+
+    # 裂片ごとの崩れ: 中肋の曲がり・左右の幅の違い・ねじれ（傾き）
+    bends = [rng.uniform(-0.22, 0.22) * irr for _ in lobes]
+    asym = [(1.0 + rng.uniform(-0.15, 0.15) * irr, 1.0 + rng.uniform(-0.15, 0.15) * irr) for _ in lobes]
+    tilts = [rng.uniform(-0.18, 0.18) * irr for _ in lobes]
 
     def half_width(s, W, peak):
         g = min(1.0, s / 0.28)
@@ -439,20 +448,28 @@ def add_leaf(bm, M, size, n_lobes, p, rng, host_r=0.0):
         return max(w, pw * (1.0 - s))
 
     # 各裂片の (ρ, 角度方向の半幅 atan(h/ρ)) の表
-    NS = 160
+    NS = 120
     tables = []
-    for alpha, L, W, peak in lobes:
+    for li, (alpha, L, W, peak) in enumerate(lobes):
         rows = []
         for i in range(1, NS + 1):
             rho = L * i / NS
-            rows.append((rho, math.atan2(half_width(rho / L, W, peak), rho)))
+            s = rho / L
+            h = half_width(s, W, peak)
+            mid = alpha + bends[li] * s * s          # 曲がった中肋の向き
+            rows.append((rho, mid, math.atan2(h * asym[li][0], rho), math.atan2(h * asym[li][1], rho)))
         tables.append(rows)
 
-    def lobe_radius(li, phi):
-        """裂片 li の輪郭の、向きからの角度 phi における半径（外側優先）。"""
-        phi = abs(phi)
-        for rho, ang in reversed(tables[li]):
-            if ang >= phi:
+    def lobe_mid(li, rho):
+        alpha, L = lobes[li][0], lobes[li][1]
+        s = min(1.0, rho / L)
+        return alpha + bends[li] * s * s
+
+    def lobe_radius(li, theta):
+        """裂片 li の輪郭の、角度 theta における半径（外側優先）。"""
+        for rho, mid, a_left, a_right in reversed(tables[li]):
+            d = theta - mid
+            if (d >= 0.0 and a_left >= d) or (d < 0.0 and a_right >= -d):
                 return rho
         return 0.0
 
@@ -461,20 +478,22 @@ def add_leaf(bm, M, size, n_lobes, p, rng, host_r=0.0):
     def outline(theta):
         best, bi = pw, 0
         for li, (alpha, L, W, peak) in enumerate(lobes):
-            r = lobe_radius(li, theta - alpha)
+            r = lobe_radius(li, theta)
             if r > best:
                 best, bi = r, li
-        best *= 1.0 + irr * (0.025 * math.sin(theta * 7.0 + ph[0]) + 0.015 * math.sin(theta * 13.0 + ph[1]))
+        best *= 1.0 + irr * (0.04 * math.sin(theta * 7.0 + ph[0]) + 0.025 * math.sin(theta * 13.0 + ph[1])
+                             + 0.012 * math.sin(theta * 29.0 + ph[3]))
         return max(best, pw), bi
 
     def nearest(theta):
-        return min(range(len(lobes)), key=lambda li: abs(theta - lobes[li][0]))
+        return min(range(len(lobes)), key=lambda li: abs(theta - lobes[li][0] - bends[li] * 0.5))
 
     # 角度の範囲と分割（裂片の先端の角度は必ず含める）
-    th_max = max(abs(a) + tables[i][int(NS * 0.3)][1] for i, (a, *_r) in enumerate(lobes)) + 0.05
+    th_max = max(abs(a) + abs(bends[i]) + max(tables[i][int(NS * 0.3)][2:]) for i, (a, *_r) in enumerate(lobes)) + 0.05
     th_max = min(th_max, math.radians(170))
-    J = 140
-    thetas = sorted(set([-th_max + 2 * th_max * j / J for j in range(J + 1)] + [l[0] for l in lobes]))
+    J = 190
+    tips = [l[0] + bends[i] for i, l in enumerate(lobes)]
+    thetas = sorted(set([-th_max + 2 * th_max * j / J for j in range(J + 1)] + tips))
     K = 18
 
     # 葉柄の先の座標系（葉柄の接線方向）
@@ -485,11 +504,12 @@ def add_leaf(bm, M, size, n_lobes, p, rng, host_r=0.0):
     def blade_pt(theta, rho, li):
         alpha, L, W, peak = lobes[li]
         # 中肋からの横距離（なめらかな V 字）。最も近い裂片の中肋を基準にするので境目でも連続
-        lat = rho * math.sin(theta - alpha)
+        lat = rho * math.sin(theta - lobe_mid(li, rho))
         e = W * 0.25
         z = fold * (math.sqrt(lat * lat + e * e) - e)
+        z += tilts[li] * lat * min(1.0, rho / L)          # 裂片ごとの傾き
         z -= dr * rho * rho / lmax
-        z += irr * 0.03 * W * (rho / lmax) ** 2 * math.sin(theta * 5.0 + ph[2])
+        z += irr * 0.06 * W * (rho / lmax) ** 2 * math.sin(theta * 9.0 + ph[2])   # 縁の波打ち
         return Me @ Vector((rho * math.cos(theta), rho * math.sin(theta), z))
 
     lmax = max(l[1] for l in lobes)
