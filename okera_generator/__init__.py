@@ -13,7 +13,7 @@
 bl_info = {
     "name": "Okera Generator (オケラ生成)",
     "author": "Claude",
-    "version": (3, 12, 0),
+    "version": (3, 12, 1),
     "blender": (3, 4, 0),
     "location": "View3D > Add > Mesh > オケラ / サイドバー(N) > オケラ",
     "description": "キク科の多年草オケラ (Atractylodes japonica) を手続き的に生成します",
@@ -34,7 +34,7 @@ GOLDEN = math.radians(137.507764)
 # 部位の番号（構築中は face.material_index に入れ、最後に 0=緑 / 1=花 にまとめる）
 (MAT_STEM, MAT_LEAF, MAT_BRACT, MAT_INVOL,
  MAT_MAGENTA, MAT_WHITE, MAT_PINK, MAT_STYLE_TIP) = range(8)
-MAT_VERSION = 9
+MAT_VERSION = 10
 
 
 # ---------------------------------------------------------------------------
@@ -545,6 +545,16 @@ def add_leaf(bm, M, size, n_lobes, p, rng, host_r=0.0):
         return Me @ Vector((rho * math.cos(theta), rho * math.sin(theta), z))
 
     lmax = max(l[1] for l in lobes)
+    def vein_uv(theta, rho):
+        """
+        UV は葉脈の位置を表す。いちばん近い裂片の（曲がった）中肋を基準に、
+        U = 中肋に沿った距離、V = 0.5 + 中肋からの横の距離（どちらも lmax で割る）。
+        マテリアルは V=0.5 を中肋、U と |V-0.5| から側脈を描くので、葉脈が形とずれない。
+        """
+        k = min(range(len(lobes)), key=lambda i: abs(theta - lobe_mid(i, rho)))
+        d = theta - lobe_mid(k, rho)
+        return (max(0.0, rho * math.cos(d)) / lmax, 0.5 + rho * math.sin(d) / lmax)
+
     outl = [outline(t) for t in thetas]
     grid, uvs = [], []
     for k in range(K + 1):
@@ -553,7 +563,7 @@ def add_leaf(bm, M, size, n_lobes, p, rng, host_r=0.0):
         for t, (R, li) in zip(thetas, outl):
             rho = pw + (R - pw) * f
             row.append(bm.verts.new(blade_pt(t, rho, nearest(t))))
-            urow.append((min(1.0, rho / lmax), 0.5 + 0.5 * math.sin(t - lobes[li][0])))
+            urow.append(vein_uv(t, rho))
         grid.append(row)
         uvs.append(urow)
     for k in range(K):
@@ -580,9 +590,10 @@ def add_leaf(bm, M, size, n_lobes, p, rng, host_r=0.0):
             row = (bm.verts.new(M @ Vector((x, yl, z + fold * abs(yl)))),
                    bm.verts.new(M @ Vector((x, yr, z + fold * abs(yr)))))
         if prev is not None:
-            u0, u1 = (i - 1) / n * 0.1, i / n * 0.1
+            u0, u1 = 0.0, 0.0
+            vl, vr = uvs[0][0][1], uvs[0][-1][1]
             new_face(bm, (prev[0], row[0], row[1], prev[1]), MAT_LEAF,
-                     ((u0, 0.0), (u1, 0.0), (u1, 1.0), (u0, 1.0)))
+                     ((u0, vl), (u1, vl), (u1, vr), (u0, vr)))
         prev = row
 
 
@@ -999,17 +1010,58 @@ def _leaf_material(name):
         els.new(pos).color = col + (1.0,)
     col = ramp.outputs["Color"]
 
-    # 中肋の淡い筋（先へ行くほど細く弱く）
-    d = node("ShaderNodeMath", -1350, 0)
-    d.operation = "ABSOLUTE"
+    # 葉脈。UV は中肋基準（U=中肋に沿った距離、V-0.5=中肋からの横の距離）なので形とずれない
     sub = node("ShaderNodeMath", -1500, 0)
     sub.operation = "SUBTRACT"
     L.new(uv.outputs[1], sub.inputs[0])
     sub.inputs[1].default_value = 0.5
-    L.new(sub.outputs[0], d.inputs[0])
-    rib = maprange(d.outputs[0], 0.004, 0.02, 0.55, 0.0, -1200, 0)
-    ribfade = maprange(uv.outputs[0], 0.5, 0.95, 1.0, 0.2, -1200, -150)
-    col = mix(mul(rib, ribfade, -1050, 0), col, (0.20, 0.30, 0.09), -900, 200)
+    lat = node("ShaderNodeMath", -1400, 0)
+    lat.operation = "ABSOLUTE"
+    L.new(sub.outputs[0], lat.inputs[0])
+    lat = lat.outputs[0]
+    # 中肋: 基部は太く、先へ細く消える
+    wid = maprange(uv.outputs[0], 0.0, 0.9, 0.014, 0.002, -1350, 150)
+    rdiv = node("ShaderNodeMath", -1200, 100)
+    rdiv.operation = "DIVIDE"
+    L.new(lat, rdiv.inputs[0])
+    L.new(wid, rdiv.inputs[1])
+    rib = maprange(rdiv.outputs[0], 0.4, 1.0, 0.6, 0.0, -1050, 100)
+    ribfade = maprange(uv.outputs[0], 0.6, 0.95, 1.0, 0.0, -1050, -50)
+    rib = mul(rib, ribfade, -900, 50)
+    # 側脈: 中肋から先端側へ斜めに出てゆるく弧を描く（羽状脈）。ノイズで間隔を不揃いに
+    lp_ = node("ShaderNodeMath", -1350, -100)
+    lp_.operation = "POWER"
+    L.new(lat, lp_.inputs[0])
+    lp_.inputs[1].default_value = 0.8
+    ph = node("ShaderNodeMath", -1200, -100)
+    ph.operation = "MULTIPLY_ADD"
+    L.new(lp_.outputs[0], ph.inputs[0])
+    ph.inputs[1].default_value = -0.75
+    L.new(uv.outputs[0], ph.inputs[2])
+    jit = noise(30.0, 2.0, -1350, -250)
+    ph2 = node("ShaderNodeMath", -1050, -150)
+    ph2.operation = "MULTIPLY_ADD"
+    L.new(jit, ph2.inputs[0])
+    ph2.inputs[1].default_value = 0.05
+    L.new(ph.outputs[0], ph2.inputs[2])
+    fr = node("ShaderNodeMath", -900, -150)
+    fr.operation = "PINGPONG"          # 0..0.5..0 の三角波 → 0 付近が脈
+    sc = node("ShaderNodeMath", -950, -250)
+    sc.operation = "MULTIPLY"
+    L.new(ph2.outputs[0], sc.inputs[0])
+    sc.inputs[1].default_value = 9.0
+    L.new(sc.outputs[0], fr.inputs[0])
+    fr.inputs[1].default_value = 0.5
+    sec = maprange(fr.outputs[0], 0.02, 0.06, 0.28, 0.0, -800, -150)
+    secfade = maprange(uv.outputs[0], 0.08, 0.2, 0.0, 1.0, -800, -300)
+    sec = mul(sec, secfade, -650, -200)
+    sec = mul(sec, maprange(uv.outputs[0], 0.7, 0.92, 1.0, 0.0, -800, -400), -600, -300)
+    sec = mul(sec, maprange(lat, 0.006, 0.012, 0.0, 1.0, -800, -500), -550, -400)
+    vmax = node("ShaderNodeMath", -500, -100)
+    vmax.operation = "MAXIMUM"
+    L.new(rib, vmax.inputs[0])
+    L.new(sec, vmax.inputs[1])
+    col = mix(vmax.outputs[0], col, (0.17, 0.27, 0.07), -400, 200)
 
     # 大きなノイズ: 葉ごとの色相・彩度・明るさのずれ
     big = noise(9.0, 2.0, -1350, -350)
