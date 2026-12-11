@@ -15,5 +15,5 @@ Edit > Preferences > Add-ons > Install from Disk... > `weathered_pebble.zip` and
 - **Seed / Count / Spread**: variation and scattering on the ground (3D cursor height)
 - **Shape**: Elongation, Thickness, Lumpiness, Fracture Facets (count, depth, irregularity), Chips
 - **Weathering**: Body Erosion, Edge Rounding (of fracture edges), Pits (dissolution holes), Surface Grain
-- **Material**: base color, mottling, speckles, cavity dirt, edge wear, soil dust on top faces, lichen, bump
-  (uses the `Weathering` color attribute: R = cavity, G = convex edges)
+- **Material**: base color, mottling, cavity dirt, bump (7 nodes)
+  (uses the `Weathering` color attribute: grey occlusion, darker in cavities)

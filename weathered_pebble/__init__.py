@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Weathered Pebble Generator",
     "author": "A_life",
-    "version": (1, 1, 0),
+    "version": (1, 2, 0),
     "blender": (3, 6, 0),
     "location": "View3D > Add > Mesh > Weathered Pebble / Sidebar (N) > Pebble",
     "description": "Procedurally generate weathered pebbles and stones (風化した小石)",
@@ -29,23 +29,22 @@ PRESETS = {
     # name: dict of property overrides
     "RUGGED": dict(elongation=1.15, flatness=0.85, lumpiness=0.2, facets=12,
                    facet_strength=1.0, facet_depth=0.3, facet_jitter=0.7, chips=6,
-                   weathering=4, edge_rounding=2, pit_amount=0.006, roughness=0.008,
-                   lichen=0.0, dust=0.45),
+                   weathering=4, edge_rounding=2, pit_amount=0.006, roughness=0.008),
     "RIVER": dict(elongation=1.35, flatness=0.55, lumpiness=0.12, facets=3,
                   facet_strength=0.6, facet_depth=0.25, facet_jitter=0.6, chips=0,
                   weathering=6, edge_rounding=14, pit_amount=0.004,
-                  roughness=0.004, lichen=0.0, dust=0.0),
+                  roughness=0.004),
     "BEACH": dict(elongation=1.2, flatness=0.45, lumpiness=0.06, facets=0,
                   facet_strength=0.0, chips=0, weathering=20, edge_rounding=0,
-                  pit_amount=0.002, roughness=0.002, lichen=0.0, dust=0.0),
+                  pit_amount=0.002, roughness=0.002),
     "FIELD": dict(elongation=1.25, flatness=0.75, lumpiness=0.18, facets=7,
                   facet_strength=0.9, facet_depth=0.25, facet_jitter=0.6, chips=3,
                   weathering=5, edge_rounding=5, pit_amount=0.012,
-                  roughness=0.008, lichen=0.25, dust=0.25),
+                  roughness=0.008),
     "LIMESTONE": dict(elongation=1.15, flatness=0.8, lumpiness=0.2, facets=5,
                       facet_strength=0.7, facet_depth=0.25, facet_jitter=0.6, chips=2,
                       weathering=5, edge_rounding=6, pit_amount=0.035,
-                      roughness=0.008, lichen=0.35, dust=0.1),
+                      roughness=0.008),
 }
 
 
@@ -201,7 +200,7 @@ def build_pebble_bmesh(p, seed):
 
 
 def compute_weathering(bm):
-    """Per-vertex (cavity, edge, 0) used by the material for dirt/edge wear."""
+    """Per-vertex grey occlusion (1 = open surface, darker = cavity)."""
     raw = []
     for v in bm.verts:
         n = v.normal
@@ -221,9 +220,8 @@ def compute_weathering(bm):
     out = []
     for c in raw:
         c /= spread
-        cavity = max(0.0, c)
-        edge = max(0.0, -c)
-        out.append((cavity ** 0.7, edge ** 0.7, 0.0, 1.0))
+        ao = 1.0 - max(0.0, c) ** 0.7
+        out.append((ao, ao, ao, 1.0))
     return out
 
 
@@ -255,214 +253,67 @@ def lowest_z(obj):
 # Material
 # ---------------------------------------------------------------------------
 
-def _mix_rgb(nodes, links, fac, a, b, blend='MIX'):
-    """Create a colour Mix node that works on Blender 3.4+ (ShaderNodeMix)."""
-    node = nodes.new("ShaderNodeMix")
-    node.data_type = 'RGBA'
-    node.blend_type = blend
-    in_fac = next(s for s in node.inputs if s.name == "Factor" and s.type == 'VALUE')
-    in_a = next(s for s in node.inputs if s.name == "A" and s.type == 'RGBA')
-    in_b = next(s for s in node.inputs if s.name == "B" and s.type == 'RGBA')
-    out = next(s for s in node.outputs if s.name == "Result" and s.type == 'RGBA')
-    for sock, val in ((in_fac, fac), (in_a, a), (in_b, b)):
-        if isinstance(val, bpy.types.NodeSocket):
-            links.new(val, sock)
-        elif isinstance(val, (int, float)):
-            sock.default_value = val
-        else:
-            sock.default_value = val
-    return node, out
-
-
 def _shade(c, f):
     return (min(1.0, c[0] * f), min(1.0, c[1] * f), min(1.0, c[2] * f), 1.0)
 
 
 def get_material(p):
+    """Simple stone material (8 nodes):
+    Noise -> Color Ramp -> Mix (Multiply with cavity attribute) -> Principled,
+    the same Noise also drives a Bump node for the surface relief.
+    """
     mat = bpy.data.materials.get(MATERIAL_NAME)
     if mat is None or not p.reuse_material:
         mat = bpy.data.materials.new(MATERIAL_NAME)
     mat.use_nodes = True
-    nt = mat.node_tree
-    nodes, links = nt.nodes, nt.links
+    nodes, links = mat.node_tree.nodes, mat.node_tree.links
     nodes.clear()
-
     base = tuple(p.base_color) + (1.0,)
 
-    out = nodes.new("ShaderNodeOutputMaterial")
-    out.location = (1400, 0)
-    bsdf = nodes.new("ShaderNodeBsdfPrincipled")
-    bsdf.location = (1100, 0)
-    links.new(bsdf.outputs[0], out.inputs["Surface"])
-    bsdf.inputs["Roughness"].default_value = 0.85
+    coord = nodes.new("ShaderNodeTexCoord")
+    coord.location = (-800, 0)
 
-    tex = nodes.new("ShaderNodeTexCoord")
-    tex.location = (-1000, 0)
-    info = nodes.new("ShaderNodeObjectInfo")
-    info.location = (-1000, -300)
+    tex = nodes.new("ShaderNodeTexNoise")
+    tex.location = (-600, 0)
+    tex.inputs["Scale"].default_value = 6.0
+    tex.inputs["Detail"].default_value = 12.0
+    tex.inputs["Roughness"].default_value = 0.6
+    links.new(coord.outputs["Object"], tex.inputs["Vector"])
 
-    # per-object offset so every stone in a scatter looks different
-    offs = nodes.new("ShaderNodeVectorMath")
-    offs.operation = 'ADD'
-    offs.location = (-800, 0)
-    links.new(tex.outputs["Object"], offs.inputs[0])
-    sc = nodes.new("ShaderNodeVectorMath")
-    sc.operation = 'SCALE'
-    sc.location = (-800, -250)
-    links.new(info.outputs["Random"], sc.inputs[0])
-    sc.inputs["Scale"].default_value = 100.0
-    links.new(sc.outputs[0], offs.inputs[1])
-    coord = offs.outputs[0]
-
-    # mineral mottling
-    n1 = nodes.new("ShaderNodeTexNoise")
-    n1.location = (-550, 200)
-    n1.inputs["Scale"].default_value = 4.0
-    n1.inputs["Detail"].default_value = 10.0
-    n1.inputs["Roughness"].default_value = 0.6
-    links.new(coord, n1.inputs["Vector"])
     ramp = nodes.new("ShaderNodeValToRGB")
-    ramp.location = (-350, 200)
-    var = p.color_variation
-    ramp.color_ramp.elements[0].position = 0.35
-    ramp.color_ramp.elements[0].color = _shade(base, 1.0 - var)
+    ramp.location = (-400, 100)
+    ramp.color_ramp.elements[0].position = 0.3
+    ramp.color_ramp.elements[0].color = _shade(base, 1.0 - p.color_variation)
     ramp.color_ramp.elements[1].position = 0.7
-    ramp.color_ramp.elements[1].color = _shade(base, 1.0 + var)
-    links.new(n1.outputs["Fac"], ramp.inputs["Fac"])
+    ramp.color_ramp.elements[1].color = _shade(base, 1.0 + p.color_variation)
+    links.new(tex.outputs["Fac"], ramp.inputs["Fac"])
 
-    # tiny speckles (grains)
-    vor = nodes.new("ShaderNodeTexVoronoi")
-    vor.location = (-550, -50)
-    vor.inputs["Scale"].default_value = 60.0
-    links.new(coord, vor.inputs["Vector"])
-    sramp = nodes.new("ShaderNodeValToRGB")
-    sramp.location = (-350, -50)
-    sramp.color_ramp.elements[0].position = 0.0
-    sramp.color_ramp.elements[0].color = (1, 1, 1, 1)
-    sramp.color_ramp.elements[1].position = 0.12
-    sramp.color_ramp.elements[1].color = (0, 0, 0, 1)
-    links.new(vor.outputs["Distance"], sramp.inputs["Fac"])
-    # scale speckle strength
-    sp_mul = nodes.new("ShaderNodeMath")
-    sp_mul.operation = 'MULTIPLY'
-    sp_mul.location = (-150, -150)
-    sp_bw = nodes.new("ShaderNodeRGBToBW")
-    sp_bw.location = (-300, -200)
-    links.new(sramp.outputs["Color"], sp_bw.inputs[0])
-    links.new(sp_bw.outputs[0], sp_mul.inputs[0])
-    sp_mul.inputs[1].default_value = p.speckles
-    _, speck = _mix_rgb(nodes, links, sp_mul.outputs[0], ramp.outputs["Color"],
-                        _shade(base, 0.35), 'MIX')
+    ao = nodes.new("ShaderNodeVertexColor")
+    ao.location = (-400, -150)
+    ao.layer_name = ATTR_NAME
 
-    # weathering attribute: R = cavity, G = convex edges
-    attr = nodes.new("ShaderNodeVertexColor")
-    attr.location = (-550, -450)
-    attr.layer_name = ATTR_NAME
-    sep = nodes.new("ShaderNodeSeparateColor")
-    sep.location = (-350, -450)
-    links.new(attr.outputs["Color"], sep.inputs[0])
+    mix = nodes.new("ShaderNodeMix")
+    mix.location = (-100, 0)
+    mix.data_type = 'RGBA'
+    mix.blend_type = 'MULTIPLY'
+    mix.inputs["Factor"].default_value = p.dirt
+    links.new(ramp.outputs["Color"], mix.inputs[6])   # A (colour)
+    links.new(ao.outputs["Color"], mix.inputs[7])     # B (colour)
 
-    cav = nodes.new("ShaderNodeMath")
-    cav.operation = 'MULTIPLY'
-    cav.use_clamp = True
-    cav.location = (-150, -400)
-    links.new(sep.outputs[0], cav.inputs[0])
-    cav.inputs[1].default_value = p.dirt * 2.0
-    edg = nodes.new("ShaderNodeMath")
-    edg.operation = 'MULTIPLY'
-    edg.use_clamp = True
-    edg.location = (-150, -550)
-    links.new(sep.outputs[1], edg.inputs[0])
-    edg.inputs[1].default_value = p.edge_wear * 2.0
-
-    _, col = _mix_rgb(nodes, links, cav.outputs[0], speck, _shade(base, 0.3), 'MIX')
-    _, col = _mix_rgb(nodes, links, edg.outputs[0], col, _shade(base, 1.6), 'MIX')
-
-    # lichen patches
-    if p.lichen > 0:
-        n2 = nodes.new("ShaderNodeTexNoise")
-        n2.location = (100, -650)
-        n2.inputs["Scale"].default_value = 11.0
-        n2.inputs["Detail"].default_value = 15.0
-        n2.inputs["Roughness"].default_value = 0.7
-        links.new(coord, n2.inputs["Vector"])
-        lr = nodes.new("ShaderNodeValToRGB")
-        lr.location = (300, -650)
-        th = 0.64 - p.lichen * 0.22
-        lr.color_ramp.elements[0].position = max(0.0, th - 0.03)
-        lr.color_ramp.elements[0].color = (0, 0, 0, 1)
-        lr.color_ramp.elements[1].position = min(1.0, th)
-        lr.color_ramp.elements[1].color = (1, 1, 1, 1)
-        links.new(n2.outputs["Fac"], lr.inputs["Fac"])
-        lbw = nodes.new("ShaderNodeRGBToBW")
-        lbw.location = (550, -650)
-        links.new(lr.outputs["Color"], lbw.inputs[0])
-        lfac = nodes.new("ShaderNodeMath")
-        lfac.operation = 'MULTIPLY'
-        lfac.location = (700, -650)
-        links.new(lbw.outputs[0], lfac.inputs[0])
-        lfac.inputs[1].default_value = 0.8
-        _, col = _mix_rgb(nodes, links, lfac.outputs[0], col,
-                          tuple(p.lichen_color) + (1.0,), 'MIX')
-        rmix = nodes.new("ShaderNodeMath")
-        rmix.operation = 'MAXIMUM'
-        rmix.location = (800, -400)
-        links.new(lbw.outputs[0], rmix.inputs[0])
-        rmix.inputs[1].default_value = 0.85
-        links.new(rmix.outputs[0], bsdf.inputs["Roughness"])
-
-    # soil dust settled on upward facing surfaces
-    if p.dust > 0:
-        geo = nodes.new("ShaderNodeNewGeometry")
-        geo.location = (100, -900)
-        sepn = nodes.new("ShaderNodeSeparateXYZ")
-        sepn.location = (300, -900)
-        links.new(geo.outputs["Normal"], sepn.inputs[0])
-        dn = nodes.new("ShaderNodeTexNoise")
-        dn.location = (100, -1100)
-        dn.inputs["Scale"].default_value = 18.0
-        dn.inputs["Detail"].default_value = 8.0
-        links.new(coord, dn.inputs["Vector"])
-        dadd = nodes.new("ShaderNodeMath")
-        dadd.operation = 'MULTIPLY_ADD'
-        dadd.location = (500, -950)
-        links.new(sepn.outputs["Z"], dadd.inputs[0])
-        dadd.inputs[1].default_value = 1.0
-        links.new(dn.outputs["Fac"], dadd.inputs[2])
-        dr = nodes.new("ShaderNodeMapRange")
-        dr.location = (700, -950)
-        links.new(dadd.outputs[0], dr.inputs["Value"])
-        dr.inputs["From Min"].default_value = 1.15
-        dr.inputs["From Max"].default_value = 1.45
-        dr.inputs["To Max"].default_value = p.dust
-        # also gather in cavities
-        dmax = nodes.new("ShaderNodeMath")
-        dmax.operation = 'MAXIMUM'
-        dmax.location = (900, -950)
-        links.new(dr.outputs["Result"], dmax.inputs[0])
-        dcav = nodes.new("ShaderNodeMath")
-        dcav.operation = 'MULTIPLY'
-        dcav.location = (700, -1150)
-        links.new(sep.outputs[0], dcav.inputs[0])
-        dcav.inputs[1].default_value = p.dust
-        links.new(dcav.outputs[0], dmax.inputs[1])
-        _, col = _mix_rgb(nodes, links, dmax.outputs[0], col,
-                          tuple(p.dust_color) + (1.0,), 'MIX')
-
-    links.new(col, bsdf.inputs["Base Color"])
-
-    # surface bump
-    bn = nodes.new("ShaderNodeTexNoise")
-    bn.location = (500, -250)
-    bn.inputs["Scale"].default_value = 25.0
-    bn.inputs["Detail"].default_value = 12.0
-    links.new(coord, bn.inputs["Vector"])
     bump = nodes.new("ShaderNodeBump")
-    bump.location = (800, -200)
+    bump.location = (-100, -250)
     bump.inputs["Strength"].default_value = p.bump
-    bump.inputs["Distance"].default_value = 0.02
-    links.new(bn.outputs["Fac"], bump.inputs["Height"])
+    links.new(tex.outputs["Fac"], bump.inputs["Height"])
+
+    bsdf = nodes.new("ShaderNodeBsdfPrincipled")
+    bsdf.location = (150, 0)
+    bsdf.inputs["Roughness"].default_value = 0.9
+    links.new(mix.outputs[2], bsdf.inputs["Base Color"])
     links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+
+    out = nodes.new("ShaderNodeOutputMaterial")
+    out.location = (450, 0)
+    links.new(bsdf.outputs[0], out.inputs["Surface"])
     return mat
 
 
@@ -539,17 +390,8 @@ class MESH_OT_weathered_pebble(bpy.types.Operator):
     base_color: FloatVectorProperty(name="Base Color", subtype='COLOR', size=3,
                                     min=0.0, max=1.0, default=(0.36, 0.36, 0.35))
     color_variation: FloatProperty(name="Color Variation", default=0.3, min=0.0, max=0.9)
-    speckles: FloatProperty(name="Speckles", default=0.2, min=0.0, max=1.0)
-    dirt: FloatProperty(name="Cavity Dirt", default=0.5, min=0.0, max=1.0)
-    edge_wear: FloatProperty(name="Edge Wear", default=0.3, min=0.0, max=1.0)
-    lichen: FloatProperty(name="Lichen", default=0.0, min=0.0, max=1.0)
-    lichen_color: FloatVectorProperty(name="Lichen Color", subtype='COLOR', size=3,
-                                      min=0.0, max=1.0, default=(0.36, 0.38, 0.17))
+    dirt: FloatProperty(name="Cavity Dirt", default=0.6, min=0.0, max=1.0)
     bump: FloatProperty(name="Bump", default=0.3, min=0.0, max=1.0)
-    dust: FloatProperty(name="Soil Dust", default=0.45, min=0.0, max=1.0,
-                        description="Dusty soil settled on the upward faces")
-    dust_color: FloatVectorProperty(name="Dust Color", subtype='COLOR', size=3,
-                                    min=0.0, max=1.0, default=(0.40, 0.36, 0.31))
 
     def draw(self, context):
         l = self.layout
@@ -584,9 +426,7 @@ class MESH_OT_weathered_pebble(bpy.types.Operator):
         b.prop(self, "use_material")
         if self.use_material:
             c = b.column(align=True)
-            for k in ("reuse_material", "base_color", "color_variation", "speckles",
-                      "dirt", "edge_wear", "dust", "dust_color", "lichen", "lichen_color",
-                      "bump"):
+            for k in ("reuse_material", "base_color", "color_variation", "dirt", "bump"):
                 c.prop(self, k)
 
     def execute(self, context):
