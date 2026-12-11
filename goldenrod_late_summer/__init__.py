@@ -5,14 +5,14 @@
 晩夏（8月下旬〜9月）の姿だけを生成する:
   - 背の高い一本立ちの茎（根元は赤褐色、上部は緑）
   - 披針形の葉が密に互生し、下の方の葉は枯れ始め・一部落葉
-  - 茎頂に円錐状の花序。枝はまだ斜め上向きで、頭花の大半は黄緑のつぼみ。
-    下の方の枝からぽつぽつと黄色く咲き始めた状態。
+  - 茎頂に円錐状〜羽毛状の花序。枝は斜め上向きで先がわずかにしなる。
+    頭花は枝元・下の枝から黄金色に咲き進み、穂先や一部の株には黄緑のつぼみが残る。
 """
 
 bl_info = {
     "name": "セイタカアワダチソウ（晩夏）Goldenrod Late Summer",
     "author": "A_life",
-    "version": (1, 0, 0),
+    "version": (1, 1, 0),
     "blender": (3, 6, 0),
     "location": "View3D > 追加 > メッシュ > セイタカアワダチソウ（晩夏） / サイドバー > Goldenrod",
     "description": "晩夏のセイタカアワダチソウの群落を手続き的に生成します",
@@ -33,13 +33,14 @@ GOLDEN_ANGLE = math.radians(137.508)
 # 色（リニア値）。頂点カラー属性 "Col" に書き込み、マテリアルで参照する。
 C_STEM_BASE = (0.155, 0.061, 0.026)   # 根元の赤褐色
 C_STEM_TOP = (0.115, 0.188, 0.032)    # 上部の緑
-C_LEAF = (0.061, 0.127, 0.017)        # 葉の濃い緑
+C_LEAF = (0.045, 0.105, 0.022)        # 葉の濃い緑
 C_LEAF_UPPER = (0.095, 0.165, 0.020)  # 上部の若い葉（やや黄緑）
 C_WITHER = (0.188, 0.115, 0.038)      # 枯れかけた下葉
 C_WITHER_2 = (0.120, 0.110, 0.030)    # 黄変途中の下葉
 C_BUD = (0.223, 0.305, 0.032)         # 若いつぼみ
-C_BUD_RIPE = (0.429, 0.429, 0.026)    # 色づき始めたつぼみ
-C_FLOWER = (0.871, 0.515, 0.007)      # 開いた頭花の黄色
+C_BUD_RIPE = (0.52, 0.46, 0.022)    # 色づき始めたつぼみ
+C_FLOWER = (0.86, 0.50, 0.004)       # 開いた頭花の黄金色
+C_FLOWER_2 = (1.00, 0.70, 0.012)     # 明るい黄色（色ムラ用）
 C_INVOLUCRE = (0.300, 0.330, 0.040)   # 総苞
 
 MAT_STEM, MAT_LEAF, MAT_HEAD = 0, 1, 2
@@ -191,7 +192,7 @@ def leaf(b, base, direction, length, width, droop, fold, twist, col, segs=8):
             b.f([a[1], a[2], c[2], c[1]], MAT_LEAF, col)
 
 
-def flower_head(b, p, axis, size, opened, col_body, rng):
+def flower_head(b, p, axis, size, opened, col_body, rng, col_ray=C_FLOWER):
     """頭花。つぼみは細長い五角両錐、開花したものは総苞＋黄色い舌状花の星形。"""
     a = axis.normalized()
     s = side_of(a)
@@ -222,8 +223,8 @@ def flower_head(b, p, axis, size, opened, col_body, rng):
         for k in range(sides):
             k2 = (k + 1) % sides
             ang = ph + 2.0 * math.pi * (k + 0.5) / sides
-            tip = b.v(p + a * (size * 0.7) + (s * math.cos(ang) + t * math.sin(ang)) * size * 0.62)
-            b.f([ring[k], ring[k2], tip], MAT_HEAD, C_FLOWER)
+            tip = b.v(p + a * (size * 0.72) + (s * math.cos(ang) + t * math.sin(ang)) * size * 0.75)
+            b.f([ring[k], ring[k2], tip], MAT_HEAD, col_ray)
             b.f([ring[k], ring[k2], center], MAT_HEAD, col_body)
 
 
@@ -279,27 +280,32 @@ def heads_along(b, pts, dirs, u0, count, size, bloom_base, rng, secund=True, rad
         s = side_of(d)
         n_up = s.cross(d).normalized()
         # 頭花は 2〜4 個ずつ小さな房になって付く
-        for _ in range(rng.randint(2, 4)):
+        for _ in range(rng.randint(3, 5)):
             if secund:
-                spread = rng.uniform(-1.2, 1.2)  # 枝の上側に偏って並ぶ（片側性）
+                spread = rng.uniform(-1.6, 1.6)  # 枝の上側に偏って並ぶ（片側性）
             else:
                 spread = rng.uniform(-math.pi, math.pi)
             off = Matrix.Rotation(spread, 3, d) @ n_up
             sz = size * rng.uniform(0.85, 1.15) * (1.0 - 0.3 * u)
-            pos = p + off * (radial + rng.uniform(0.0, 0.6) * sz) + d * rng.uniform(-0.6, 0.6) * sz
+            pos = p + off * (radial + rng.uniform(0.0, 1.1) * sz) + d * rng.uniform(-0.7, 0.7) * sz
             axis = (off * 0.75 + d * 0.35 + UP * 0.45).normalized()
-            prob = clamp(bloom_base * (1.35 - 0.7 * u))
+            # 枝の元から先へ咲き進む。先端ほどつぼみが残る
+            prob = clamp(bloom_base * (1.6 - 0.8 * u) + (bloom_base - 0.5) * 0.8)
             opened = rng.random() < prob
-            ripe = clamp(bloom_base * 2.2 * (1.2 - 0.6 * u) + rng.uniform(-0.25, 0.25))
+            ripe = clamp(bloom_base * 1.6 * (1.25 - 0.5 * u) + rng.uniform(-0.25, 0.25))
             col = lerp_col(C_BUD, C_BUD_RIPE, ripe)
+            if opened:
+                col = lerp_col(C_FLOWER, (0.55, 0.36, 0.008), rng.uniform(0.0, 0.6))
             col = jitter_col(col, rng, 0.08)
-            flower_head(b, pos, axis, sz, opened, col, rng)
+            ray = jitter_col(lerp_col(C_FLOWER, C_FLOWER_2, rng.random()), rng, 0.06)
+            flower_head(b, pos, axis, sz * (1.25 if opened else 1.0), opened, col, rng, ray)
 
 
 def build_plant(rng, p):
     b = MeshBuilder()
     H = p.height * (1.0 + rng.uniform(-p.height_var, p.height_var))
-    pan_frac = 0.30  # 花序が占める割合
+    pan_frac = 0.34  # 花序が占める割合
+    bloom = clamp(p.bloom * rng.uniform(0.55, 1.15)) if p.bloom_var else p.bloom
 
     # --- 茎の中心線（傾き・わずかな S 字・先端のうなだれ） ---
     lean_dir = Vector((math.cos(rng.uniform(0, 6.283)), math.sin(rng.uniform(0, 6.283)), 0.0)).normalized()
@@ -332,9 +338,9 @@ def build_plant(rng, p):
         return (c[0] * (1 + plant_tint), c[1] * (1 + plant_tint * 0.5), c[2])
 
     # --- 葉（互生・密生） ---
-    leaf_start, leaf_end = 0.06, 1.0 - pan_frac + 0.03
+    leaf_start, leaf_end = 0.06, 1.0 - pan_frac * 0.55
     zone = (leaf_end - leaf_start) * H
-    n_leaves = max(4, int(zone / 0.018 * p.leaf_density))
+    n_leaves = max(4, int(zone / 0.015 * p.leaf_density))
     phi = rng.uniform(0, 6.283)
     for i in range(n_leaves):
         tl = i / max(1, n_leaves - 1)
@@ -350,10 +356,10 @@ def build_plant(rng, p):
         size_t = math.sin(math.pi * clamp(0.25 + 0.75 * tl)) * 0.55 + 0.45
         size_t *= 1.0 - 0.45 * tl * tl
         L = p.leaf_length * size_t * rng.uniform(0.85, 1.15) * (H / 1.8) ** 0.3
-        W = L * rng.uniform(0.11, 0.15)
-        ang = math.radians(lerp(55, 32, tl) + rng.uniform(-8, 8))
+        W = L * rng.uniform(0.085, 0.11)
+        ang = math.radians(lerp(58, 38, tl) + rng.uniform(-8, 8))
         d = (T * math.cos(ang) + out * math.sin(ang)).normalized()
-        droop = lerp(0.9, 0.35, tl) * rng.uniform(0.7, 1.2)
+        droop = lerp(0.55, 0.2, tl) * rng.uniform(0.7, 1.2)
         fold = rng.uniform(0.15, 0.4)
         if withered:
             droop += rng.uniform(0.6, 1.4)
@@ -368,8 +374,8 @@ def build_plant(rng, p):
     # --- 花序（円錐状。晩夏なので枝は斜め上向き、まだ広がり切らない） ---
     t0 = 1.0 - pan_frac
     n_br = max(8, int(46 * p.head_density ** 0.5))
-    br_max = H * 0.085 * rng.uniform(0.85, 1.15)
-    head_size = 0.0052
+    br_max = H * 0.13 * rng.uniform(0.85, 1.15)
+    head_size = 0.0058
     phi = rng.uniform(0, 6.283)
     for i in range(n_br):
         tb = i / n_br  # 0=花序の下端, 1=先端
@@ -380,7 +386,7 @@ def build_plant(rng, p):
         out = Vector((math.cos(phi), math.sin(phi), 0.0))
         out = (out - T * out.dot(T)).normalized()
         Lb = br_max * ((1.0 - tb) ** 0.85 * 0.9 + 0.1) * rng.uniform(0.8, 1.1)
-        ang = math.radians(lerp(42, 22, tb) + rng.uniform(-6, 6))
+        ang = math.radians(lerp(46, 18, tb) + rng.uniform(-6, 6))
         d0 = (T * math.cos(ang) + out * math.sin(ang)).normalized()
         arch = p.arch * rng.uniform(0.6, 1.2) * (1.0 - 0.5 * tb)
         segs = 6
@@ -396,13 +402,13 @@ def build_plant(rng, p):
             bd = Matrix.Rotation(rng.uniform(-0.5, 0.5), 3, T) @ bd
             leaf(b, origin, bd, bl, bl * 0.13, 0.4, 0.2, 0.0, jitter_col(tint(C_LEAF_UPPER), rng, 0.08), segs=5)
 
-        bloom_here = p.bloom * (1.5 - 1.1 * tb)  # 下の枝から咲き始める
-        count = int(Lb * 230 * p.head_density)
+        bloom_here = clamp(bloom * (1.3 - 0.6 * tb))  # 下の枝ほど咲き進んでいる
+        count = int(Lb * 240 * p.head_density)
         heads_along(b, bpts, bdirs, 0.08, count, head_size, bloom_here, rng)
 
         # 下部の長い枝には短い小枝を付けて房を厚くする
-        if Lb > br_max * 0.55 and p.head_density > 0.3:
-            for k in (2, 4):
+        if Lb > br_max * 0.4 and p.head_density > 0.3:
+            for k in (1, 3, 5):
                 sp = bpts[k]
                 sd = bdirs[k]
                 so = side_of(sd) * (1 if (k + i) % 2 else -1)
@@ -415,7 +421,7 @@ def build_plant(rng, p):
     # 主軸の先端にも頭花
     apts = [spine.at(lerp(t0, 1.0, k / 8)) for k in range(9)]
     adirs = [spine.tangent(lerp(t0, 1.0, k / 8)) for k in range(9)]
-    heads_along(b, apts, adirs, 0.55, int(pan_frac * H * 90 * p.head_density), head_size, p.bloom * 0.3, rng,
+    heads_along(b, apts, adirs, 0.55, int(pan_frac * H * 120 * p.head_density), head_size, bloom * 0.8, rng,
                 secund=False, radial=0.002)
 
     return b
@@ -492,14 +498,15 @@ class GOLDENROD_OT_add(bpy.types.Operator):
     height_var: FloatProperty(name="草丈のばらつき", default=0.15, min=0.0, max=0.5, subtype='FACTOR')
     lean: FloatProperty(name="傾き（度）", default=7.0, min=0.0, max=30.0)
     leaf_density: FloatProperty(name="葉の密度", default=1.0, min=0.2, max=2.5)
-    leaf_length: FloatProperty(name="葉の長さ", default=0.12, min=0.03, max=0.25, unit='LENGTH')
+    leaf_length: FloatProperty(name="葉の長さ", default=0.13, min=0.03, max=0.25, unit='LENGTH')
     withered: FloatProperty(name="枯れた下葉の割合", default=0.15, min=0.0, max=0.4, subtype='FACTOR')
     head_density: FloatProperty(name="頭花の密度", default=1.0, min=0.1, max=2.0)
     bloom: FloatProperty(
-        name="咲き始め具合", default=0.18, min=0.0, max=0.45, subtype='FACTOR',
-        description="晩夏はつぼみが主体。下の枝からわずかに黄色く咲き始めた程度まで",
+        name="開花度", default=0.75, min=0.0, max=1.0, subtype='FACTOR',
+        description="0=黄緑のつぼみ、1=穂全体が黄金色。下の枝・枝元から咲き進む",
     )
-    arch: FloatProperty(name="枝のしなり", default=0.55, min=0.0, max=1.5,
+    bloom_var: BoolProperty(name="株ごとに開花度をばらつかせる", default=True)
+    arch: FloatProperty(name="枝のしなり", default=0.35, min=0.0, max=1.5,
                         description="晩夏は控えめ（満開の秋ほど弓なりにならない）")
     stem_sides: IntProperty(name="茎の分割数", default=6, min=3, max=12)
     join: BoolProperty(name="1つのオブジェクトに結合", default=False)
@@ -513,7 +520,7 @@ class GOLDENROD_OT_add(bpy.types.Operator):
         for name in ("leaf_density", "leaf_length", "withered"):
             col.prop(self, name)
         col.separator()
-        for name in ("head_density", "bloom", "arch"):
+        for name in ("head_density", "bloom", "bloom_var", "arch"):
             col.prop(self, name)
         col.separator()
         col.prop(self, "stem_sides")
@@ -567,7 +574,7 @@ class GOLDENROD_PT_panel(bpy.types.Panel):
 
     def draw(self, context):
         layout = self.layout
-        layout.label(text="晩夏：つぼみ主体・咲き始め")
+        layout.label(text="晩夏：黄金色の穂・一部つぼみ")
         layout.operator(GOLDENROD_OT_add.bl_idname, icon='OUTLINER_OB_MESH')
         layout.label(text="生成後、左下の調整パネルで変更", icon='INFO')
 
