@@ -18,7 +18,7 @@ v1.1 での主な変更
 bl_info = {
     "name": "Yomogi Generator (ヨモギ生成)",
     "author": "A_life",
-    "version": (1, 8, 0),
+    "version": (1, 9, 0),
     "blender": (3, 6, 0),
     "location": "View3D > Add > Mesh > ヨモギ / サイドバー > ヨモギ",
     "description": "秋 (開花期) のヨモギ (Japanese mugwort) をプロシージャルに生成します",
@@ -123,19 +123,31 @@ def _lobe_core(s, w):
     return w * (1.0 - s ** 2.4) ** 0.7 * (0.8 + 0.2 * math.sin(math.pi * s))
 
 
+def _make_wobble(rng, amp):
+    """縁のゆるやかな不規則なうねり (sin 2〜3 本の和) の係数."""
+    return [(amp * rng.uniform(0.5, 1.0), rng.uniform(1.2, 2.6), rng.uniform(0, TAU)),
+            (amp * rng.uniform(0.2, 0.5), rng.uniform(3.5, 6.0), rng.uniform(0, TAU)),
+            (amp * rng.uniform(0.1, 0.3), rng.uniform(7.0, 11.0), rng.uniform(0, TAU))]
+
+
+def _wobble(s, wob):
+    return sum(a * math.sin(TAU * f * s + ph) for a, f, ph in wob)
+
+
 def _make_teeth(rng, count, s0, s1, size, wl):
     if count <= 0:
         return []
     out = []
     for i in range(count):
         t = (i + 0.5) / count
-        st = s0 + (s1 - s0) * t + rng.uniform(-0.04, 0.04)
-        out.append((st, size * (1.0 - 0.35 * t) * rng.uniform(0.75, 1.2), wl))
+        st = s0 + (s1 - s0) * t + rng.uniform(-0.07, 0.07)
+        out.append((st, size * (1.0 - 0.35 * t) * rng.uniform(0.55, 1.3),
+                    wl * rng.uniform(0.75, 1.3)))
     return out
 
 
 def _lobe_points(out, origin_x, origin_y, th, lk, w, base_hw, teeth_lo, teeth_hi,
-                 ns, anchor, tilt, curve):
+                 ns, anchor, tilt, curve, wob_lo=(), wob_hi=(), asym=0.0):
     """1 枚の側裂片の輪郭 (下縁を外へ → 上縁を戻る).
 
     放射の起点は裂片の中心線上 (基部では中肋上) に置く. 同じ s の下縁・上縁の点は
@@ -146,7 +158,9 @@ def _lobe_points(out, origin_x, origin_y, th, lk, w, base_hw, teeth_lo, teeth_hi
     inv = 1.0 / max(math.sin(th), 0.2)
 
     def pt(s, side, teeth):
-        core = _lobe_core(s, w)
+        # 上縁 (葉先側) はやや幅広く、下縁はまっすぐ気味 (左右非対称)
+        core = _lobe_core(s, w) * (1.0 + asym if side > 0 else 1.0 - 0.6 * asym)
+        core *= 1.0 + _wobble(s, wob_hi if side > 0 else wob_lo) * _smooth(s / 0.3)
         hw = base_hw + (core - base_hw) * _smooth(s / 0.25)
         t_add = _teeth_add(s, w, teeth)
         hw += t_add
@@ -155,6 +169,7 @@ def _lobe_points(out, origin_x, origin_y, th, lk, w, base_hw, teeth_lo, teeth_hi
         oy = side * hw * (ny * k + inv * (1.0 - k))
         cx = origin_x + ax_x * s * lk           # 中心線
         cy = origin_y + ax_y * s * lk + curve * s * s
+        cx -= curve * 0.35 * s * s * s           # 先が葉先側へ反り返る
         tz = tilt * s ** 1.5
         a_x = cx - origin_x * (1.0 - _smooth(s / 0.12))  # 起点: 基部では中肋へ寄せる
         return (cx + ox, cy + oy, a_x, cy, tz, tz)
@@ -204,15 +219,17 @@ def _half_outline(L, W, lobes, depth, slant, teeth, petiole, stipules, rng, deta
         h = 0.5 * (y_hi - y_lo)
         yk = y_lo + h
         lk = max(reach, W * 0.12) / math.sin(th)
-        w = min(w_ratio * h, 0.4 * lk)
+        w = min(w_ratio * h, 0.4 * lk) * rng.uniform(0.82, 1.12)
         # 基部の縦の半幅: 普通は h (湾入の 1 点で隣と接する) だが、
         # 裂片が少なく間隔が広いときは細い柄状に絞り、間は丸い湾入になる
         base_hw = min(h * math.sin(th), 1.25 * w)
-        t_hi = _make_teeth(rng, n_hi, 0.3, 0.78, amp, 0.2)
-        t_lo = _make_teeth(rng, n_lo, 0.4, 0.75, amp * 0.8, 0.18)
+        t_hi = _make_teeth(rng, n_hi, 0.3, 0.8, amp, 0.2)
+        t_lo = _make_teeth(rng, n_lo, 0.35, 0.78, amp * 0.8, 0.18)
         _lobe_points(out, rach, yk, th, lk, w, base_hw, t_lo, t_hi, ns, yk,
                      rng.uniform(-tilt_amp, tilt_amp) * lk,
-                     lobe_curve * lk * rng.uniform(0.7, 1.3))
+                     lobe_curve * lk * rng.uniform(0.4, 1.6),
+                     _make_wobble(rng, 0.10), _make_wobble(rng, 0.12),
+                     rng.uniform(0.0, 0.22))
 
     tf = {0: 1.0, 1: 0.58, 2: 0.48}.get(lobes, 0.42)
     y_lobe0 = y0 + 0.02 * blade
@@ -223,14 +240,17 @@ def _half_outline(L, W, lobes, depth, slant, teeth, petiole, stipules, rng, deta
         out.append((rach, y_lobe0, 0.0, y_lobe0, 0.0, 0.0))
         sp = (y_term - y_lobe0) / lobes
         shift = rng.uniform(-0.12, 0.12) * sp     # 左右でずれる (亜対生)
-        sins = [y_lobe0] + [y_lobe0 + k * sp + shift for k in range(1, lobes)] + [y_term]
+        sins = ([y_lobe0]
+                + [y_lobe0 + k * sp + shift + rng.uniform(-0.14, 0.14) * sp
+                   for k in range(1, lobes)]
+                + [y_term])
         for k in range(lobes):
             rel = k / max(lobes - 1, 1)
-            th = math.radians(78.0 - 32.0 * slant - 14.0 * rel + rng.uniform(-6, 6))
+            th = math.radians(78.0 - 32.0 * slant - 14.0 * rel + rng.uniform(-10, 10))
             th = max(math.radians(30), min(math.radians(88), th))
             # 葉全体は卵形: 中ほどの裂片が最も長く、最下の裂片は短い
             env = 0.42 + 0.58 * math.sin(math.pi * (k + 0.7) / (lobes + 0.9))
-            env *= rng.uniform(0.9, 1.08)
+            env *= rng.uniform(0.8, 1.12)
             reach = W * env - rach
             big = reach / max(L, 1e-6)              # 大きな裂片ほど小裂片が多い
             n_hi = min(3, int(round(teeth * (1.0 + 4.0 * big))) + (1 if teeth > 0.2 else 0))
@@ -243,11 +263,11 @@ def _half_outline(L, W, lobes, depth, slant, teeth, petiole, stipules, rng, deta
     nt = max(12, int(22 * detail))
     if lobes > 0:
         y_tip = y_term + 0.26 * lt
-        th = math.radians(40 + rng.uniform(-5, 5))
+        th = math.radians(40 + rng.uniform(-9, 9))
         n_hi = 1 if teeth > 0.35 else 0
-        lateral(y_term, y_tip, th, W * 0.38 - rach, 0.9, n_hi, 0, 0.3 + 0.5 * teeth, 0.08)
+        lateral(y_term, y_tip, th, W * 0.38 * rng.uniform(0.8, 1.15) - rach, 0.9, n_hi, 0, 0.3 + 0.5 * teeth, 0.08)
         tip_len = L - y_tip
-        tip_w = max(min(W * 0.34, tip_len * 0.3), rach * 1.3)
+        tip_w = max(min(W * 0.34, tip_len * 0.3), rach * 1.3) * rng.uniform(0.85, 1.15)
         t_tip = _make_teeth(rng, 1 if teeth > 0.5 else 0, 0.42, 0.55, 0.4 * teeth, 0.18)
         start_w = rach * 0.75                   # 中央裂片の基部は湾入の底よりやや細い
         y_start = y_tip
@@ -261,13 +281,15 @@ def _half_outline(L, W, lobes, depth, slant, teeth, petiole, stipules, rng, deta
         y_start = y_term
         grow = 0.45
         shape_p = 1.6
+    t_wob = _make_wobble(rng, 0.09)
     for i in range(nt + 1):
         s = i / nt
-        if lobes > 0:   # 中央の裂片: 中ほどが最も広い楕円形、先は鋭頭
+        if lobes > 0:   # 中央の裂片
             # 披針形: 基部は細く、下 4 割付近で最も広く、先は鋭頭
             core = tip_w * (1.0 - s) * s ** 0.6 / 0.347
         else:
             core = tip_w * (1.0 - s ** shape_p) * (0.65 + 0.35 * math.sin(math.pi * s))
+        core *= 1.0 + _wobble(s, t_wob)
         if grow > 0.0:
             hw = start_w + (max(core, start_w * (1.0 - s)) - start_w) * _smooth(s / grow)
         else:
@@ -319,8 +341,16 @@ def leaf_geometry(length, width_ratio, lobes, depth, slant, teeth, petiole,
     L = length
     W = length * width_ratio * 0.5
     cols = max(2, int(round(3 * detail)))
-    wph = (rng.uniform(0, TAU), rng.uniform(0, TAU))
-    wfreq = 9.0 / max(L, 1e-6)
+    # しわ・縁の波打ち: 周期のそろわない sin の重ね合わせ
+    wav = [(rng.uniform(0.6, 1.0), rng.uniform(-1, 1) * 14.0, rng.uniform(6.0, 12.0),
+            rng.uniform(0, TAU)),
+           (rng.uniform(0.3, 0.6), rng.uniform(-1, 1) * 26.0, rng.uniform(14.0, 22.0),
+            rng.uniform(0, TAU)),
+           (rng.uniform(0.15, 0.3), rng.uniform(-1, 1) * 45.0, rng.uniform(30.0, 45.0),
+            rng.uniform(0, TAU))]
+    edge_f = rng.uniform(14.0, 22.0)
+    edge_ph = rng.uniform(0, TAU)
+    warp = (rng.uniform(-0.06, 0.06), rng.uniform(1.0, 2.5), rng.uniform(0, TAU))
 
     verts, uvs, faces = [], [], []
     tab, ds = _bend_table(L, bend)
@@ -330,10 +360,14 @@ def leaf_geometry(length, width_ratio, lobes, depth, slant, teeth, petiole,
         ax = abs(x)
         nx = ax / max(W, 1e-6)
         z += fold * ax + curl * W * nx * nx
-        if wrinkle > 0.0:
-            z += wrinkle * L * 0.012 * nx * (math.sin(x * wfreq * 1.7 + wph[0])
-                                             * math.sin(y * wfreq + wph[1]))
         t = max(0.0, y) / L
+        if wrinkle > 0.0:
+            u, v = x / L, t
+            wz = sum(a * math.sin(fx * u + fy * v + ph) for a, fx, fy, ph in wav)
+            z += wrinkle * L * 0.009 * min(1.0, nx * 1.5) * wz
+            z += wrinkle * L * 0.016 * nx ** 3 * math.sin(edge_f * v + edge_ph)  # 縁の波打ち
+        # 葉身全体のゆるい左右の歪み
+        x += warp[0] * L * math.sin(math.pi * warp[1] * t + warp[2]) * t
         if sweep:                                # 中肋が左右どちらかへ流れる
             x += sweep * L * t * t
         if twist:                                # 先へ行くほどねじれる
@@ -447,7 +481,7 @@ def add_tube(builder, pts, radii, hs, sides, mat, cap=True, ridges=0, ridge_amp=
             if ridges:
                 r *= 1.0 + ridge_amp * math.cos(a * ridges)
             verts.append(p + (nrm * math.cos(a) + bn * math.sin(a)) * r)
-            uvs.append((k / sides, i / (n - 1)))
+            uvs.append((2.0 + k / sides, i / (n - 1)))   # U >= 2: 茎 (シェーダーで判別)
             hv.append(hs[i])
     for i in range(n - 1):
         for k in range(sides):
@@ -624,7 +658,7 @@ def build_yomogi(p):
         for k in range(n_leaves):
             s = 0.05 + 0.93 * (k / max(n_leaves - 1, 1)) ** 0.8
             pos, tan = sample_path(pts, s)
-            az = az0 + k * GOLDEN_ANGLE + srng.uniform(-0.18, 0.18)
+            az = az0 + k * GOLDEN_ANGLE + srng.uniform(-0.38, 0.38)
             outward = Vector((math.cos(az), math.sin(az), 0.0))
             r_here = r0 * (1.0 - 0.72 * s ** 0.9)
             origin = pos + outward * r_here * 0.7
@@ -632,7 +666,7 @@ def build_yomogi(p):
             # 若さ: 茎の先端ほど若い
             age = _smooth((s - 0.72) / 0.28)
             # 葉柄は斜めに立ち上がり、葉身は弓なりに外へ反る
-            elev = math.radians(48 + 28 * s) + srng.uniform(-0.12, 0.12)
+            elev = math.radians(48 + 28 * s) + srng.uniform(-0.22, 0.22)
             bend = elev * srng.uniform(0.8, 1.05) + p.droop * (1.0 - 0.8 * s) * 1.2
             bend *= 1.0 - 0.45 * age
             d = direction_from(az, elev)
@@ -642,7 +676,7 @@ def build_yomogi(p):
                 fsize = 0.82 + 0.18 * s / 0.25
             else:
                 fsize = 1.0 - 0.6 * ((s - 0.25) / 0.75) ** 1.6
-            size = p.leaf_length * size_mul * fsize * srng.uniform(0.85, 1.1)
+            size = p.leaf_length * size_mul * fsize * srng.uniform(0.72, 1.15)
             lobes_k = int(round(p.lobes * (1.12 - s) + srng.uniform(-0.35, 0.35)))
             lobes_k = max(0, min(p.lobes, lobes_k))
             depth_k = p.lobe_depth * (1.0 - 0.45 * s)
@@ -652,7 +686,9 @@ def build_yomogi(p):
             dry = 0.0
 
             lrng = random.Random(srng.random())
-            add_leaf(b, origin, d, srng.uniform(-0.25, 0.25),
+            if s < 0.3 and srng.random() < 0.3:    # 下葉は垂れ下がりがち
+                bend += srng.uniform(0.3, 0.8)
+            add_leaf(b, origin, d, srng.uniform(-0.45, 0.45),
                      leaf_params(size, lobes_k, depth_k, width_k, bend, lrng,
                                  stipules=1.0 if s < 0.7 else 0.0),
                      h=s, var=srng.random(), dry=dry, age=age, ground=0.002)
@@ -742,7 +778,7 @@ def add_leafy_branch(b, origin, az, blen, size, s_parent, p, rng, leaf_params):
     for k in range(n):
         u = 0.12 + 0.86 * k / max(n - 1, 1)
         pos, tan = sample_path(pts, u)
-        a2 = az0 + k * GOLDEN_ANGLE
+        a2 = az0 + k * GOLDEN_ANGLE + rng.uniform(-0.4, 0.4)
         # 枝の向きに寄せて外側へ
         dirv = (direction_from(a2, math.radians(40)) * 0.6 + tan * 0.6).normalized()
         e = math.asin(max(-1.0, min(1.0, dirv.z)))
@@ -870,22 +906,77 @@ def _mix(nt, a, b, fac, loc, label):
     return {sk.identifier: sk for sk in m.outputs}["Result_Color"]
 
 
-def _noise(nt, scale, loc):
-    n = nt.nodes.new("ShaderNodeTexNoise")
-    n.label = "色ムラ"
+def _node(nt, kind, loc, label=None):
+    n = nt.nodes.new(kind)
     n.location = loc
+    if label:
+        n.label = label
+    return n
+
+
+def _link(nt, src, node, key):
+    """src (ソケット or 値) を node の入力 key (名前 or 番号) へ."""
+    sock = node.inputs[key]
+    if isinstance(src, bpy.types.NodeSocket):
+        nt.links.new(src, sock)
+    else:
+        sock.default_value = src
+    return sock
+
+
+def _math(nt, op, a, b=0.0, c=None, loc=(0, 0), label=None, clamp=False):
+    """Math ノード. MULTIPLY_ADD は a * b + c."""
+    m = _node(nt, "ShaderNodeMath", loc, label)
+    m.operation = op
+    m.use_clamp = clamp
+    _link(nt, a, m, 0)
+    _link(nt, b, m, 1)
+    if c is not None:
+        _link(nt, c, m, 2)
+    return m.outputs[0]
+
+
+def _ramp(nt, value, lo, hi, loc, label, out_lo=0.0, out_hi=1.0):
+    """Map Range (smoothstep): value が lo→hi で out_lo→out_hi へなめらかに変わる."""
+    m = _node(nt, "ShaderNodeMapRange", loc, label)
+    try:
+        m.interpolation_type = 'SMOOTHSTEP'
+    except (AttributeError, TypeError):
+        pass
+    m.clamp = True
+    _link(nt, value, m, "Value")
+    _link(nt, lo, m, "From Min")
+    _link(nt, hi, m, "From Max")
+    _link(nt, out_lo, m, "To Min")
+    _link(nt, out_hi, m, "To Max")
+    return m.outputs["Result"]
+
+
+def _noise(nt, scale, loc, label="色ムラ", vector=None, detail=2.0):
+    n = _node(nt, "ShaderNodeTexNoise", loc, label)
+    if vector is not None:
+        nt.links.new(vector, n.inputs["Vector"])
     _set_input(n, ["Scale"], scale)
-    _set_input(n, ["Detail"], 2.0)
+    _set_input(n, ["Detail"], detail)
     return n.outputs["Fac"]
 
 
-def _bsdf(nt, color_socket, roughness, sheen):
-    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+def _hsv(nt, color, value, loc, label, sat=1.0):
+    n = _node(nt, "ShaderNodeHueSaturation", loc, label)
+    _link(nt, color, n, "Color")
+    _link(nt, value, n, "Value")
+    _link(nt, sat, n, "Saturation")
+    return n.outputs["Color"]
+
+
+def _bsdf(nt, color_socket, roughness, sheen, normal=None, loc=(600, 0)):
+    bsdf = _node(nt, "ShaderNodeBsdfPrincipled", loc)
     nt.links.new(color_socket, bsdf.inputs["Base Color"])
     _set_input(bsdf, ["Roughness"], roughness)
     _set_input(bsdf, ["Sheen Weight", "Sheen"], sheen)
-    out = nt.nodes.new("ShaderNodeOutputMaterial")
-    out.location = (350, 0)
+    if normal is not None:
+        nt.links.new(normal, bsdf.inputs["Normal"])
+    out = _node(nt, "ShaderNodeOutputMaterial", (loc[0] + 350, loc[1]))
     nt.links.new(bsdf.outputs[0], out.inputs["Surface"])
     return bsdf
 
@@ -898,27 +989,104 @@ def _finish(mat, color):
 
 
 def make_leaf_material(p):
-    """葉と茎.
+    """葉と茎 (1 マテリアル). カラーアトリビュートは使わず、座標とノイズだけで色を作る.
 
-    Noise → Mix (表の色 1 / 2) → Mix (表 / 裏, Backfacing) → Principled BSDF
+    - 葉ごと・場所ごとの明るさのばらつき、細かな色ムラ
+    - 中肋は明るい黄緑
+    - 下の葉ほど黄葉し (秋)、葉先・縁から茶色く枯れる
+    - 裏は白っぽい綿毛の色
+    - 茎 (UV の U >= 2) は下ほど赤褐色、上は緑
     """
     mat, nt = _new_material("Yomogi_Leaf")
-    fac = _noise(nt, p.leaf_noise_scale, (-750, 250))
-    top = _mix(nt, p.leaf_color, p.leaf_color2, fac, (-500, 200), "表の色 1 / 2")
-    geo = nt.nodes.new("ShaderNodeNewGeometry")
-    geo.location = (-500, -150)
-    col = _mix(nt, top, p.underside_color, geo.outputs["Backfacing"], (-250, 0),
-               "表 / 裏")
-    _bsdf(nt, col, p.leaf_roughness, p.leaf_sheen)
+    tc = _node(nt, "ShaderNodeTexCoord", (-1900, 0))
+    obj = tc.outputs["Object"]
+    sep_uv = _node(nt, "ShaderNodeSeparateXYZ", (-1700, 250), "UV")
+    nt.links.new(tc.outputs["UV"], sep_uv.inputs[0])
+    sep_gen = _node(nt, "ShaderNodeSeparateXYZ", (-1700, -250), "高さ (Generated)")
+    nt.links.new(tc.outputs["Generated"], sep_gen.inputs[0])
+    u, v, hz = sep_uv.outputs["X"], sep_uv.outputs["Y"], sep_gen.outputs["Z"]
+
+    # 中肋からの距離 (0 = 中肋, 1 ≒ 葉の縁)
+    d = _math(nt, 'ABSOLUTE', _math(nt, 'SUBTRACT', u, 0.5, loc=(-1500, 400)), loc=(-1350, 400))
+    d = _math(nt, 'MULTIPLY', d, 2.0, loc=(-1200, 400), label="中肋からの距離")
+
+    # --- 表の色: 2 色の色ムラ + 葉ごとの明るさのばらつき ---
+    fine = _noise(nt, p.leaf_noise_scale, (-1200, 900))
+    top = _mix(nt, p.leaf_color, p.leaf_color2, fine, (-950, 900), "表の色 1 / 2")
+    patch = _noise(nt, 14.0, (-1200, 650), "葉ごとのばらつき", obj, 1.0)
+    bright = _ramp(nt, patch, 0.3, 0.7, (-950, 650), "明るさ", 0.7, 1.25)
+    top = _hsv(nt, top, bright, (-700, 850), "明るさのばらつき")
+    # 中肋は明るい黄緑
+    rib = _ramp(nt, d, 0.07, 0.0, (-950, 400), "中肋")
+    rib = _math(nt, 'MULTIPLY', rib, 0.55, loc=(-750, 400))
+    top = _mix(nt, top, (0.30, 0.36, 0.12), rib, (-500, 800), "中肋の色")
+
+    # --- 黄葉: 下の葉ほど、また株の中で場所によって ---
+    big = _noise(nt, 5.0, (-1200, -50), "黄葉のムラ", obj, 2.0)
+    yel = _math(nt, 'MULTIPLY_ADD', hz, -0.9, 1.0, loc=(-950, -200))      # 下ほど 1
+    yel = _math(nt, 'ADD', yel, big, loc=(-800, -200))
+    thr = 1.55 - p.autumn_amount * 1.1
+    yel = _ramp(nt, yel, thr, thr + 0.35, (-650, -200), "黄葉の度合い")
+    top = _mix(nt, top, p.autumn_color, yel, (-300, 700), "黄葉")
+
+    # --- 裏 ---
+    geo = _node(nt, "ShaderNodeNewGeometry", (-300, 400))
+    col = _mix(nt, top, p.underside_color, geo.outputs["Backfacing"], (-100, 600), "表 / 裏")
+
+    # --- 葉先・縁から枯れる ---
+    edge_n = _noise(nt, 70.0, (-1200, -500), "枯れのムラ", obj, 3.0)
+    e = _math(nt, 'MULTIPLY_ADD', d, 0.7, edge_n, loc=(-950, -500))          # 縁ほど大
+    e = _math(nt, 'MULTIPLY_ADD', v, 0.45, e, loc=(-800, -500))              # 葉先ほど大
+    e = _math(nt, 'MULTIPLY_ADD', yel, 0.45, e, loc=(-650, -500))            # 黄葉した葉ほど大
+    thr = 2.05 - p.dry_edge * 1.0
+    dry = _ramp(nt, e, thr, thr + 0.12, (-500, -500), "枯れ")
+    col = _mix(nt, col, p.dry_color, dry, (100, 500), "枯れ色")
+
+    # --- 茎: 下ほど赤褐色、上は緑 ---
+    stem_n = _noise(nt, 40.0, (-500, -850), "茎の色ムラ", obj, 2.0)
+    sfac = _math(nt, 'MULTIPLY_ADD', hz, -1.4, 1.25, loc=(-300, -850))
+    sfac = _math(nt, 'ADD', sfac, _math(nt, 'MULTIPLY', stem_n, 0.4, loc=(-300, -1000)),
+                 loc=(-150, -850), clamp=True)
+    stem = _mix(nt, p.leaf_color2, p.stem_color, sfac, (0, -800), "茎の色 (上 / 下)")
+    is_stem = _math(nt, 'GREATER_THAN', u, 1.5, loc=(-100, -600), label="茎か?")
+    col = _mix(nt, col, stem, is_stem, (300, 300), "葉 / 茎")
+
+    # --- 凹凸: 細かなしわ + 中肋の溝 ---
+    bump_n = _noise(nt, 700.0, (0, -400), "しわ", obj, 4.0)
+    hgt = _math(nt, 'MULTIPLY_ADD', rib, -0.8, bump_n, loc=(150, -400))
+    bump = _node(nt, "ShaderNodeBump", (350, -300), "凹凸")
+    _set_input(bump, ["Strength"], 0.3)
+    _set_input(bump, ["Distance"], 0.0005)
+    nt.links.new(hgt, bump.inputs["Height"])
+
+    _bsdf(nt, col, p.leaf_roughness, p.leaf_sheen, bump.outputs["Normal"])
     return _finish(mat, p.leaf_color)
 
 
 def make_flower_material(p):
-    """頭花. Noise → Mix (花の色 1 / 2) → Principled BSDF."""
+    """頭花. 頭花ごとに色が違い、一部は褐色に枯れる. 付け根側 (総苞) は灰緑色の綿毛."""
     mat, nt = _new_material("Yomogi_Flower")
-    fac = _noise(nt, 150.0, (-500, 150))
-    col = _mix(nt, p.flower_color, p.flower_color2, fac, (-250, 0), "花の色 1 / 2")
-    _bsdf(nt, col, 0.8, 0.3)
+    tc = _node(nt, "ShaderNodeTexCoord", (-1500, 0))
+    obj = tc.outputs["Object"]
+    sep_uv = _node(nt, "ShaderNodeSeparateXYZ", (-1300, -300), "UV")
+    nt.links.new(tc.outputs["UV"], sep_uv.inputs[0])
+
+    head = _noise(nt, 260.0, (-1100, 300), "頭花ごとの色", obj, 1.0)
+    hfac = _ramp(nt, head, 0.35, 0.65, (-900, 300), "花の色 1 / 2 の割合")
+    col = _mix(nt, p.flower_color, p.flower_color2, hfac, (-650, 300), "花の色 1 / 2")
+    speck = _noise(nt, 3000.0, (-1100, 0), "小花のつぶつぶ", obj, 2.0)
+    bright = _ramp(nt, speck, 0.3, 0.7, (-900, 0), "明るさ", 0.75, 1.2)
+    col = _hsv(nt, col, bright, (-450, 250), "つぶつぶ")
+    # 咲き終わって褐色になった頭花
+    old = _noise(nt, 30.0, (-1100, -600), "咲き終わり", obj, 2.0)
+    old = _ramp(nt, old, 0.6, 0.68, (-900, -600), "咲き終わりの割合")
+    old = _math(nt, 'MULTIPLY', old, 0.8, loc=(-700, -600))
+    col = _mix(nt, col, p.dry_color, old, (-250, 150), "咲き終わり")
+    # 付け根側 (UV の V が小さい) は総苞: 灰緑色の綿毛
+    inv = _ramp(nt, sep_uv.outputs["Y"], 0.55, 0.3, (-900, -300), "総苞")
+    inv = _math(nt, 'MULTIPLY', inv, 0.8, loc=(-700, -300))
+    col = _mix(nt, col, p.underside_color, inv, (-50, 50), "総苞の色")
+    _bsdf(nt, col, 0.8, 0.4, loc=(200, 0))
     return _finish(mat, p.flower_color)
 
 
@@ -1002,6 +1170,18 @@ class MESH_OT_yomogi_add(bpy.types.Operator):
     flower_color2: FloatVectorProperty(name="花 色 2", subtype='COLOR', size=3,
                                        default=(0.42, 0.36, 0.16), min=0.0, max=1.0,
                                        description="色 1 とノイズで混ぜて色ムラを作る")
+    autumn_color: FloatVectorProperty(name="黄葉の色", subtype='COLOR', size=3,
+                                      default=(0.30, 0.26, 0.05), min=0.0, max=1.0)
+    autumn_amount: FloatProperty(name="黄葉の量", default=0.25, min=0.0, max=1.0,
+                                 subtype='FACTOR', description="下の葉ほど黄色くなる")
+    dry_color: FloatVectorProperty(name="枯れ色", subtype='COLOR', size=3,
+                                   default=(0.13, 0.075, 0.035), min=0.0, max=1.0,
+                                   description="葉先・縁の枯れ、咲き終わった頭花")
+    dry_edge: FloatProperty(name="葉先・縁の枯れ", default=0.35, min=0.0, max=1.0,
+                            subtype='FACTOR')
+    stem_color: FloatVectorProperty(name="茎の色 (下部)", subtype='COLOR', size=3,
+                                    default=(0.16, 0.07, 0.04), min=0.0, max=1.0,
+                                    description="茎は下ほどこの色、上は葉の色 2")
 
     def draw(self, context):
         col = self.layout.column()
@@ -1040,7 +1220,9 @@ class MESH_OT_yomogi_add(bpy.types.Operator):
         box = col.box()
         box.label(text="色", icon='COLOR')
         for n in ("leaf_color", "leaf_color2", "underside_color", "leaf_noise_scale",
-                  "leaf_roughness", "leaf_sheen", "flower_color", "flower_color2"):
+                  "autumn_color", "autumn_amount", "dry_color", "dry_edge",
+                  "stem_color", "leaf_roughness", "leaf_sheen",
+                  "flower_color", "flower_color2"):
             box.prop(self, n)
 
     def execute(self, context):
