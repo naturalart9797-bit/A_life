@@ -18,7 +18,7 @@
 bl_info = {
     "name": "Dry Grass Generator (チガヤ)",
     "author": "A_life",
-    "version": (3, 1, 0),
+    "version": (3, 2, 0),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > 乾燥草",
     "description": "秋のチガヤのような草を 1 株ずつ軽いメッシュで生成する。色はサイドバーのグラデーションで設定",
@@ -149,17 +149,20 @@ ATTR_T = "grass_t"        # 葉の付け根 0 → 葉先 1
 ATTR_RAND = "grass_rand"  # 葉ごとの色のずれ (-0.5..0.5、外側の古い葉ほど大きい)
 ATTR_DEAD = "grass_dead"  # 枯れ葉なら 1
 ATTR_MID = "grass_mid"    # 中央脈で 1、縁で 0
+ATTR_PICK = "grass_pick"  # 葉ごとの乱数 0..1 (マテリアルが「赤い葉の割合」と比べて緑の葉か赤い葉かを選ぶ)
 
 
 class MeshBuilder:
     def __init__(self):
         self.verts = []
         self.faces = []
-        self.attrs = {ATTR_T: [], ATTR_RAND: [], ATTR_DEAD: [], ATTR_MID: []}
+        self.attrs = {ATTR_T: [], ATTR_RAND: [], ATTR_DEAD: [], ATTR_MID: [], ATTR_PICK: []}
+        self.pick = 0.0
 
     def _vert(self, co, t, rand, dead, mid):
         self.verts.append(co)
         a = self.attrs
+        a[ATTR_PICK].append(self.pick)
         a[ATTR_T].append(t)
         a[ATTR_RAND].append(rand)
         a[ATTR_DEAD].append(dead)
@@ -255,6 +258,7 @@ def build_mesh(s):
         # 色のずれ: 外側の古い葉ほど先へずれる (= 紅葉・枯れが進んで見える)
         rand = min(0.5, max(-0.5, rng.uniform(-0.3, 0.3) + (age - 0.6) * 0.5))
         side0 = UP.cross(out)
+        mb.pick = rng.random()
         mb.add_leaf(pts, widths, folds, side0, s.twist * rng.uniform(-1.0, 1.0) * 2.0, rand, 1.0 if dead else 0.0)
     return mb
 
@@ -265,32 +269,63 @@ def build_mesh(s):
 
 MATERIAL_NAME = "Chigaya"
 
-# 根元 → 葉先のグラデーション (位置, リニア RGB)。秋のチガヤ: 暗い根元・緑・黄緑・紅葉・枯れた先
-DEFAULT_RAMP = (
+# 根元 → 葉先のグラデーション (位置, リニア RGB)
+# 緑の葉 (ほとんどの葉): 暗い根元 → 緑 → わずかに黄ばんだ先
+DEFAULT_RAMP_GREEN = (
+    (0.00, (0.030, 0.040, 0.015)),
+    (0.20, (0.085, 0.125, 0.038)),
+    (0.80, (0.105, 0.145, 0.045)),
+    (1.00, (0.200, 0.200, 0.080)),
+)
+# 赤い葉 (まれ): 暗い根元 → 緑 → 黄緑 → 紅葉 → 枯れた先
+DEFAULT_RAMP_RED = (
     (0.00, (0.030, 0.040, 0.015)),
     (0.18, (0.090, 0.130, 0.040)),
     (0.45, (0.180, 0.160, 0.050)),
     (0.72, (0.320, 0.030, 0.020)),
     (0.97, (0.450, 0.340, 0.200)),
 )
+DEFAULT_RED_RATIO = 0.15
 DEFAULT_DEAD = (0.30, 0.27, 0.22)
 DEFAULT_MIDRIB = (0.70, 0.66, 0.52)
+MATERIAL_NODES = ("GrassRampGreen", "GrassRampRed", "GrassRedRatio", "GrassVariation", "GrassDead",
+                  "GrassMidrib", "GrassMidribAmount", "GrassBSDF")
 
 
 def _sock(sockets, identifier):
     return next(x for x in sockets if x.identifier == identifier)
 
 
-def get_material():
-    """チガヤのマテリアル。全株で共有。同名のマテリアルがあればそれを使う。
+def _set_ramp(ramp, stops):
+    els = ramp.color_ramp.elements
+    while len(els) > len(stops):
+        els.remove(els[-1])
+    while len(els) < len(stops):
+        els.new(0.5)
+    for el, (pos, col) in zip(els, stops):
+        el.position = pos
+        el.color = (*col[:3], 1.0)
 
-    色 = グラデーション(葉の付け根 0 → 葉先 1、葉ごとに少しずらす) → 枯れ葉の色 → 中央脈の色 → BSDF
+
+def get_material():
+    """チガヤのマテリアル。全株で共有。同名で今の形式のマテリアルがあればそれを使う。
+
+    色 = 緑の葉のグラデーション / 赤い葉のグラデーション (葉ごとの乱数 < 赤い葉の割合 なら赤)
+         → 枯れ葉の色 → 中央脈の色 → BSDF
+    古い形式 (グラデーション 1 本) の Chigaya は作り直す。そのグラデーションは赤い葉に引き継ぐ。
     """
     mat = bpy.data.materials.get(MATERIAL_NAME)
-    if mat is not None:
-        return mat
-    mat = bpy.data.materials.new(MATERIAL_NAME)
-    mat.diffuse_color = (*DEFAULT_RAMP[2][1], 1.0)
+    red_stops = DEFAULT_RAMP_RED
+    if mat is not None and mat.node_tree is not None:
+        nodes = mat.node_tree.nodes
+        if all(nodes.get(x) is not None for x in MATERIAL_NODES):
+            return mat
+        old = nodes.get("GrassRamp")
+        if old is not None:
+            red_stops = [(el.position, tuple(el.color)) for el in old.color_ramp.elements]
+    if mat is None:
+        mat = bpy.data.materials.new(MATERIAL_NAME)
+    mat.diffuse_color = (*DEFAULT_RAMP_GREEN[1][1], 1.0)
     if mat.node_tree is None:
         mat.use_nodes = True
     nt = mat.node_tree
@@ -300,35 +335,59 @@ def get_material():
         node = nt.nodes.new("ShaderNodeAttribute")
         node.attribute_name = name
         node.label = label
-        node.location = (-1000, y)
+        node.location = (-1250, y)
         return node.outputs["Fac"]
 
-    t = attr(ATTR_T, "付け根→葉先", 200)
-    rand = attr(ATTR_RAND, "葉ごとのずれ", 50)
-    dead = attr(ATTR_DEAD, "枯れ葉", -150)
-    mid = attr(ATTR_MID, "中央脈", -350)
+    t = attr(ATTR_T, "付け根→葉先", 250)
+    rand = attr(ATTR_RAND, "葉ごとのずれ", 100)
+    pick = attr(ATTR_PICK, "葉ごとの乱数", -100)
+    dead = attr(ATTR_DEAD, "枯れ葉", -300)
+    mid = attr(ATTR_MID, "中央脈", -500)
 
     shift = nt.nodes.new("ShaderNodeMath")
     shift.name = "GrassVariation"
-    shift.label = "色のばらつき"
+    shift.label = "葉ごとの色のずれ"
     shift.operation = "MULTIPLY_ADD"
     shift.use_clamp = True
     shift.inputs[1].default_value = 0.35
-    shift.location = (-750, 150)
+    shift.location = (-1000, 200)
     nt.links.new(rand, shift.inputs[0])
     nt.links.new(t, shift.inputs[2])
 
-    ramp = nt.nodes.new("ShaderNodeValToRGB")
-    ramp.name = "GrassRamp"
-    ramp.label = "根元 → 葉先の色"
-    ramp.location = (-550, 200)
-    els = ramp.color_ramp.elements
-    while len(els) < len(DEFAULT_RAMP):
-        els.new(0.5)
-    for el, (pos, col) in zip(els, DEFAULT_RAMP):
-        el.position = pos
-        el.color = (*col, 1.0)
-    nt.links.new(shift.outputs[0], ramp.inputs["Fac"])
+    ramps = []
+    for name, label, stops, y in (("GrassRampGreen", "緑の葉", DEFAULT_RAMP_GREEN, 350),
+                                  ("GrassRampRed", "赤い葉", red_stops, 50)):
+        ramp = nt.nodes.new("ShaderNodeValToRGB")
+        ramp.name = name
+        ramp.label = label
+        ramp.location = (-750, y)
+        _set_ramp(ramp, stops)
+        nt.links.new(shift.outputs[0], ramp.inputs["Fac"])
+        ramps.append(ramp)
+
+    # 乱数 + 割合 > 1 なら赤い葉 (属性の無い古い株は乱数 0 として読まれ、緑になる)
+    ratio = nt.nodes.new("ShaderNodeMath")
+    ratio.name = "GrassRedRatio"
+    ratio.label = "赤い葉の割合"
+    ratio.operation = "ADD"
+    ratio.inputs[1].default_value = DEFAULT_RED_RATIO
+    ratio.location = (-750, -150)
+    nt.links.new(pick, ratio.inputs[0])
+    is_red = nt.nodes.new("ShaderNodeMath")
+    is_red.label = "赤い葉か"
+    is_red.operation = "GREATER_THAN"
+    is_red.inputs[1].default_value = 1.0
+    is_red.location = (-600, -150)
+    nt.links.new(ratio.outputs[0], is_red.inputs[0])
+
+    mix_red = nt.nodes.new("ShaderNodeMix")
+    mix_red.name = "GrassPick"
+    mix_red.label = "緑 / 赤"
+    mix_red.data_type = "RGBA"
+    mix_red.location = (-450, 150)
+    nt.links.new(is_red.outputs[0], _sock(mix_red.inputs, "Factor_Float"))
+    nt.links.new(ramps[0].outputs["Color"], _sock(mix_red.inputs, "A_Color"))
+    nt.links.new(ramps[1].outputs["Color"], _sock(mix_red.inputs, "B_Color"))
 
     mix_dead = nt.nodes.new("ShaderNodeMix")
     mix_dead.name = "GrassDead"
@@ -337,7 +396,7 @@ def get_material():
     mix_dead.location = (-200, 100)
     _sock(mix_dead.inputs, "B_Color").default_value = (*DEFAULT_DEAD, 1.0)
     nt.links.new(dead, _sock(mix_dead.inputs, "Factor_Float"))
-    nt.links.new(ramp.outputs["Color"], _sock(mix_dead.inputs, "A_Color"))
+    nt.links.new(_sock(mix_red.outputs, "Result_Color"), _sock(mix_dead.inputs, "A_Color"))
 
     mid_amt = nt.nodes.new("ShaderNodeMath")
     mid_amt.name = "GrassMidribAmount"
@@ -345,7 +404,7 @@ def get_material():
     mid_amt.operation = "MULTIPLY"
     mid_amt.use_clamp = True
     mid_amt.inputs[1].default_value = 0.25
-    mid_amt.location = (-200, -250)
+    mid_amt.location = (-200, -300)
     nt.links.new(mid, mid_amt.inputs[0])
 
     mix_mid = nt.nodes.new("ShaderNodeMix")
@@ -374,13 +433,16 @@ def draw_material_controls(layout):
     box.label(text=f"色 (マテリアル {MATERIAL_NAME}、全株共通)", icon="MATERIAL")
     mat = bpy.data.materials.get(MATERIAL_NAME)
     nodes = mat.node_tree.nodes if mat and mat.node_tree else None
-    need = ("GrassRamp", "GrassVariation", "GrassDead", "GrassMidrib", "GrassMidribAmount", "GrassBSDF")
-    if nodes is None or any(nodes.get(x) is None for x in need):
+    if nodes is None or any(nodes.get(x) is None for x in MATERIAL_NODES):
         box.label(text="草を生成すると、ここで色を設定できます", icon="INFO")
         return
-    box.label(text="根元 → 葉先の色 (色と位置をクリックで編集):")
-    box.template_color_ramp(nodes["GrassRamp"], "color_ramp", expand=True)
+    box.label(text="根元 → 葉先の色 (色と位置をクリックで編集)")
+    box.label(text="緑の葉 (ふつうの葉):")
+    box.template_color_ramp(nodes["GrassRampGreen"], "color_ramp", expand=True)
+    box.label(text="赤い葉 (まれに混ざる紅葉した葉):")
+    box.template_color_ramp(nodes["GrassRampRed"], "color_ramp", expand=True)
     col = box.column(align=True)
+    col.prop(nodes["GrassRedRatio"].inputs[1], "default_value", text="赤い葉の割合")
     col.prop(nodes["GrassVariation"].inputs[1], "default_value", text="葉ごとの色のずれ")
     col.prop(_sock(nodes["GrassDead"].inputs, "B_Color"), "default_value", text="枯れ葉の色")
     col.prop(_sock(nodes["GrassMidrib"].inputs, "B_Color"), "default_value", text="中央脈の色")
