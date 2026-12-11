@@ -18,7 +18,7 @@ v1.1 での主な変更
 bl_info = {
     "name": "Yomogi Generator (ヨモギ生成)",
     "author": "A_life",
-    "version": (1, 7, 0),
+    "version": (1, 8, 0),
     "blender": (3, 6, 0),
     "location": "View3D > Add > Mesh > ヨモギ / サイドバー > ヨモギ",
     "description": "秋 (開花期) のヨモギ (Japanese mugwort) をプロシージャルに生成します",
@@ -169,8 +169,11 @@ def _half_outline(L, W, lobes, depth, slant, teeth, petiole, stipules, rng, deta
                   lobe_curve=0.0):
     """葉の片側 (x >= 0) の輪郭点列.
 
-    ヨモギの葉: 羽状に深裂し、披針形の側裂片がはっきり離れて並ぶ.
-    各裂片の縁 (特に葉先側) に 1〜3 個の尖った小裂片があり、頂裂片は 3 裂する.
+    ヨモギ (キク科) の葉: 羽状に深裂し、長楕円形の側裂片が中肋近くまでの
+    細い V 字の切れ込みで隔てられて並ぶ. 各裂片の縁 (特に葉先側) に尖った
+    小裂片・粗い鋸歯があり、先端部は「側片 1 対 + 中央の裂片」で 3 裂する.
+
+    隣り合う裂片は湾入の底 (中肋の翼の縁) の 1 点で接する.
 
     各要素 (x, y, ax, ay, az, tilt): (ax, ay, az) は放射の起点,
     tilt は輪郭点の上下のうねり (z オフセット).
@@ -180,93 +183,98 @@ def _half_outline(L, W, lobes, depth, slant, teeth, petiole, stipules, rng, deta
     ns = max(8, int(14 * detail))           # 裂片 1 枚あたりのサンプル数 (片縁)
     y0 = L * petiole
     blade = L - y0
-    pw = L * 0.011                          # 葉柄の半幅
-    rach = L * 0.012 + W * (1.0 - depth) * 0.55  # 湾入の底 (中肋からの距離)
+    pw = L * 0.010                          # 葉柄の半幅
+    rach = L * 0.010 + W * (1.0 - depth) * 0.7   # 湾入の底 = 中肋沿いに残る葉身の幅
 
-    # ---- 葉柄 + 仮托葉 ----
+    # ---- 葉柄 + 仮托葉 (小さく 2〜3 裂) ----
     out.append((pw, 0.0, 0.0, 0.0, 0.0, 0.0))
     if stipules > 0.0 and y0 > L * 0.06:
-        ys = L * 0.035
-        sl = L * 0.08 * stipules
-        sw = L * 0.012
-        _lobe_points(out, pw, ys, math.radians(60), sl, sw, sw * 0.6,
-                     [], [(0.45, 0.8, 0.3)], max(6, ns // 2), ys, 0.0, 0.0)
+        ys = L * 0.03
+        sl = L * 0.05 * stipules
+        sw = L * 0.008
+        _lobe_points(out, pw, ys, math.radians(55), sl, sw, sw * 0.6,
+                     [], [(0.5, 0.7, 0.3)], max(6, ns // 2), ys, 0.0, 0.0)
     npet = max(2, int(4 * detail))
     for i in range(1, npet + 1):
         y = y0 * i / npet
-        out.append((pw * (1.0 + 0.5 * i / npet), y, 0.0, y, 0.0, 0.0))
+        out.append((pw * (1.0 + 0.4 * i / npet), y, 0.0, y, 0.0, 0.0))
+
+    def lateral(y_lo, y_hi, th, reach, w_ratio, n_hi, n_lo, amp, tilt_amp):
+        """湾入 y_lo〜y_hi の間に側裂片を 1 枚. 両端の湾入で隣と接する."""
+        h = 0.5 * (y_hi - y_lo)
+        yk = y_lo + h
+        lk = max(reach, W * 0.12) / math.sin(th)
+        w = min(w_ratio * h, 0.4 * lk)
+        # 基部の縦の半幅: 普通は h (湾入の 1 点で隣と接する) だが、
+        # 裂片が少なく間隔が広いときは細い柄状に絞り、間は丸い湾入になる
+        base_hw = min(h * math.sin(th), 1.25 * w)
+        t_hi = _make_teeth(rng, n_hi, 0.3, 0.78, amp, 0.2)
+        t_lo = _make_teeth(rng, n_lo, 0.4, 0.75, amp * 0.8, 0.18)
+        _lobe_points(out, rach, yk, th, lk, w, base_hw, t_lo, t_hi, ns, yk,
+                     rng.uniform(-tilt_amp, tilt_amp) * lk,
+                     lobe_curve * lk * rng.uniform(0.7, 1.3))
+
+    tf = {0: 1.0, 1: 0.58, 2: 0.48}.get(lobes, 0.42)
+    y_lobe0 = y0 + 0.02 * blade
+    y_term = y0 + (1.0 - tf) * blade if lobes > 0 else y0
 
     # ---- 側裂片 ----
-    tf = {0: 1.0, 1: 0.48, 2: 0.38}.get(lobes, 0.32)
-    t0 = 0.02
-    y_lobe0 = y0 + t0 * blade
-    y_term = y0 + (1.0 - tf) * blade if lobes > 0 else y0
     if lobes > 0:
         out.append((rach, y_lobe0, 0.0, y_lobe0, 0.0, 0.0))
         sp = (y_term - y_lobe0) / lobes
         shift = rng.uniform(-0.12, 0.12) * sp     # 左右でずれる (亜対生)
+        sins = [y_lobe0] + [y_lobe0 + k * sp + shift for k in range(1, lobes)] + [y_term]
         for k in range(lobes):
-            yk = y_lobe0 + (k + 0.5) * sp + shift
             rel = k / max(lobes - 1, 1)
-            th = math.radians(80.0 - 35.0 * slant - 15.0 * rel + rng.uniform(-6, 6))
+            th = math.radians(78.0 - 32.0 * slant - 14.0 * rel + rng.uniform(-6, 6))
             th = max(math.radians(30), min(math.radians(88), th))
             # 葉全体は卵形: 中ほどの裂片が最も長く、最下の裂片は短い
-            env = 0.4 + 0.6 * math.sin(math.pi * (k + 0.7) / (lobes + 0.9))
+            env = 0.42 + 0.58 * math.sin(math.pi * (k + 0.7) / (lobes + 0.9))
             env *= rng.uniform(0.9, 1.08)
-            reach = max(W * env - rach, W * 0.2)
-            lk = reach / math.sin(th)
-            w = min(0.36 * sp, 0.36 * lk)           # 長楕円形の裂片、間ははっきり空く
-            base_hw = min(0.95 * w, 0.42 * sp * math.sin(th))   # 湾入が潰れないように
-            tilt = rng.uniform(-0.12, 0.12) * lk
-            big = lk / max(L, 1e-6)                 # 大きな裂片ほど小裂片が多い
-            n_hi = int(round(teeth * (1.2 + 3.0 * big))) + (1 if teeth > 0.2 else 0)
+            reach = W * env - rach
+            big = reach / max(L, 1e-6)              # 大きな裂片ほど小裂片が多い
+            n_hi = min(3, int(round(teeth * (1.0 + 4.0 * big))) + (1 if teeth > 0.2 else 0))
             n_lo = max(0, n_hi - 1)
-            amp = 0.35 + 0.65 * teeth
-            t_hi = _make_teeth(rng, min(n_hi, 3), 0.28, 0.78, amp, 0.2)
-            t_lo = _make_teeth(rng, min(n_lo, 2), 0.38, 0.75, amp * 0.8, 0.18)
-            lc = lobe_curve * lk * rng.uniform(0.7, 1.3)     # 鎌状に葉先側へ曲がる
-            _lobe_points(out, rach, yk, th, lk, w, base_hw, t_lo, t_hi, ns, yk, tilt, lc)
-            ysin = y_lobe0 + (k + 1) * sp
-            out.append((rach, ysin, 0.0, ysin, 0.0, 0.0))
+            lateral(sins[k], sins[k + 1], th, reach, 0.9, n_hi, n_lo,
+                    0.3 + 0.6 * teeth, 0.12)
 
-    # ---- 頂裂片: 1 対の小さな側片 + 披針形の先端 (= 3 裂) ----
+    # ---- 先端部: 側片 1 対 + 中央の裂片 (3 裂) ----
     lt = L - y_term
     nt = max(12, int(22 * detail))
     if lobes > 0:
-        y_side = y_term + 0.14 * lt
-        th = math.radians(42 + rng.uniform(-5, 5))
-        wt = W * 0.3
-        lk = wt * 1.15 / math.sin(th)
-        w = 0.3 * lk
-        t_side = _make_teeth(rng, 1 if teeth > 0.4 else 0, 0.45, 0.6, 0.5 * teeth, 0.2)
-        _lobe_points(out, rach * 0.8, y_side, th, lk, w,
-                     min(0.9 * w, 0.12 * lt * math.sin(th)), [], t_side,
-                     max(8, ns * 3 // 4), y_side, rng.uniform(-0.08, 0.08) * lk,
-                     lobe_curve * lk)
-        y_tip = y_side + 0.2 * lt
-        out.append((rach * 0.7, y_tip, 0.0, y_tip, 0.0, 0.0))
+        y_tip = y_term + 0.26 * lt
+        th = math.radians(40 + rng.uniform(-5, 5))
+        n_hi = 1 if teeth > 0.35 else 0
+        lateral(y_term, y_tip, th, W * 0.38 - rach, 0.9, n_hi, 0, 0.3 + 0.5 * teeth, 0.08)
         tip_len = L - y_tip
-        tip_w = min(wt * 1.05, tip_len * 0.38)
-        t_tip = _make_teeth(rng, 1 if teeth > 0.5 else 0, 0.45, 0.55, 0.45 * teeth, 0.18)
-        start_w = rach * 0.7
+        tip_w = max(min(W * 0.34, tip_len * 0.3), rach * 1.3)
+        t_tip = _make_teeth(rng, 1 if teeth > 0.5 else 0, 0.42, 0.55, 0.4 * teeth, 0.18)
+        start_w = rach * 0.75                   # 中央裂片の基部は湾入の底よりやや細い
         y_start = y_tip
-        shape_p = 1.3
+        grow = 0.0
+        shape_p = 1.4
     else:
         tip_len = lt
         tip_w = W
         t_tip = _make_teeth(rng, int(round(1 + 2 * teeth)), 0.35, 0.8, 0.18 * teeth, 0.12)
         start_w = pw * 1.4
         y_start = y_term
+        grow = 0.45
         shape_p = 1.6
     for i in range(nt + 1):
         s = i / nt
-        core = tip_w * (1.0 - s ** shape_p) * (0.6 + 0.4 * math.sin(math.pi * s))
-        hw = start_w + (core - start_w) * _smooth(s / (0.3 if lobes > 0 else 0.45))
-        t_add = _teeth_add(s, tip_w, t_tip)
-        hw += t_add
+        if lobes > 0:   # 中央の裂片: 中ほどが最も広い楕円形、先は鋭頭
+            # 披針形: 基部は細く、下 4 割付近で最も広く、先は鋭頭
+            core = tip_w * (1.0 - s) * s ** 0.6 / 0.347
+        else:
+            core = tip_w * (1.0 - s ** shape_p) * (0.65 + 0.35 * math.sin(math.pi * s))
+        if grow > 0.0:
+            hw = start_w + (max(core, start_w * (1.0 - s)) - start_w) * _smooth(s / grow)
+        else:
+            hw = max(core, start_w * (1.0 - s))
+        hw += _teeth_add(s, tip_w, t_tip)
         y = y_start + s * tip_len
-        ya = y_start + s * tip_len               # 放射の起点は単調に
-        out.append((max(hw, 0.0) if i < nt else 0.0, y if i < nt else L, 0.0, ya, 0.0, 0.0))
+        out.append((max(hw, 0.0) if i < nt else 0.0, y if i < nt else L, 0.0, y, 0.0, 0.0))
     return out
 
 
