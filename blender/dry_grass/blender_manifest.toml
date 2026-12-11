@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "dry_grass"
-version = "3.0.0"
+version = "3.1.0"
 name = "Dry Grass Generator (Chigaya)"
 tagline = "Generate cogongrass clumps with colors set in the sidebar"
 maintainer = "A_life"

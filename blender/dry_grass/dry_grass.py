@@ -18,7 +18,7 @@
 bl_info = {
     "name": "Dry Grass Generator (チガヤ)",
     "author": "A_life",
-    "version": (3, 0, 0),
+    "version": (3, 1, 0),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > 乾燥草",
     "description": "秋のチガヤのような草を 1 株ずつ軽いメッシュで生成する。色はサイドバーのグラデーションで設定",
@@ -55,7 +55,7 @@ SETTINGS = {
     "variation": ("float", 0.7, 0.0, 1.0, "ばらつき", "葉ごとの長さ・開き・しなり・曲がりのばらつき"),
     # しなり
     "droop": ("float", 0.35, 0.0, 4.0, "しなり (重力)", "葉先が自重で垂れる強さ。傾いた葉ほど、先へ行くほど垂れる"),
-    "kink_ratio": ("float", 0.15, 0.0, 1.0, "折れた葉の割合", "途中でカクッと折れ曲がって垂れた葉の割合"),
+    "kink_ratio": ("float", 0.05, 0.0, 1.0, "折れた葉の割合", "途中でなめらかに折れ曲がって垂れた葉の割合"),
     "twist": ("float", 0.4, 0.0, 2.0, "ねじれ", "葉が長さ方向にねじれる量"),
     "fold": ("float", 0.3, 0.0, 1.0, "葉の折れ (V字)", "葉が中央の脈で V 字に折れる深さ。先へ行くほど平らになる"),
     "segments": ("int", 16, 4, 48, "葉の分割数", "1 枚の葉の長さ方向の分割数。小さいほど軽いがカクカクする"),
@@ -81,6 +81,11 @@ def lerp(a, b, t):
     return a + (b - a) * t
 
 
+def smoothstep(e0, e1, x):
+    t = min(1.0, max(0.0, (x - e0) / max(1e-6, e1 - e0)))
+    return t * t * (3.0 - 2.0 * t)
+
+
 # ---------------------------------------------------------------------------
 # 葉の形
 # ---------------------------------------------------------------------------
@@ -100,28 +105,25 @@ def leaf_curve(rng, base, axis, sheath_len, ns, out, elev0, blade_len, n, droop,
 
     1. 鞘: 芽の軸 axis に沿ってまっすぐ sheath_len だけ立ち上がる (ns 分割)
     2. 葉身: 鞘の口から elev0 だけ開いて出て、先ほど自重でしなる (n 分割)。
-       kink = (位置, 角度) があれば、その位置でカクッと折れる
+       kink = (位置, 角度) があれば、その付近でなめらかに折れ曲がる
     """
     pts = [base.copy()]
     p = base.copy()
     for k in range(ns):
         p = p + axis * (sheath_len / ns)
         pts.append(p.copy())
-    # 鞘の口では芽の軸から急に開かず、2 区間かけて葉の角度に移る
+    # 鞘の口では芽の軸から急に開かず、葉身の最初の 3 割ほどをかけてなめらかに開く
     a_axis = math.acos(max(-1.0, min(1.0, axis.dot(UP))))
-    a = a_axis
     ds = 1.0 / n
-    kinked = False
+    bend = 0.0
+    a = a_axis
     for k in range(n):
         t = (k + 0.5) / n
-        target = elev0 if k >= 2 else lerp(a_axis, elev0, (k + 1) / 3.0)
-        if k < 3:
-            a = target
-        a += droop * 3.0 * (0.1 + math.sin(max(a, 0.05))) * (0.05 + t * t * 1.5) * ds  # 根元は硬く先ほどしなる
-        if kink and not kinked and t >= kink[0]:
-            a += kink[1]
-            kinked = True
-        a = min(a, math.radians(170.0))
+        bend += droop * 3.0 * (0.1 + math.sin(max(a, 0.05))) * (0.05 + t * t * 1.5) * ds  # 根元は硬く先ほどしなる
+        a = lerp(a_axis, elev0, smoothstep(0.0, 0.35, t)) + bend
+        if kink:
+            a += kink[1] * smoothstep(kink[0] - 0.12, kink[0] + 0.12, t)  # 折れも数区間かけてなめらかに
+        a = min(a, math.radians(115.0))  # 鉤状に巻き戻らないように
         o = Vector((out.x * math.cos(curl * t) - out.y * math.sin(curl * t),
                     out.x * math.sin(curl * t) + out.y * math.cos(curl * t), 0.0))  # 横へゆるく曲がる
         d = UP * math.cos(a) + o * math.sin(a) + wind_vec * (t * t)
@@ -237,7 +239,7 @@ def build_mesh(s):
         curl = rng.gauss(0.0, 0.4) * v
         kink = None
         if rng.random() < s.kink_ratio * (0.5 + age):
-            kink = (rng.uniform(0.3, 0.75), math.radians(rng.uniform(35.0, 80.0)))
+            kink = (rng.uniform(0.4, 0.75), math.radians(rng.uniform(20.0, 45.0)))
         pts = leaf_curve(rng, sh["pos"], sh["axis"], sheath_len, ns, out, elev0, blade_len, n, droop,
                          wind * (0.5 if dead else 1.0), curl, kink)
         # 幅と折れ: 鞘は細く深く折れて茎を包む。葉身は鞘の口で広がり、2 割ほどで最大、長くとがる
