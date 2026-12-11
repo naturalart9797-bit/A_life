@@ -1,24 +1,25 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """
-枯れススキ生成アドオン (Dry Susuki Generator) v2
+ススキ生成アドオン (晩夏) v3
 
-晩秋〜冬の枯れたススキの株を、茎・葉・穂(綿毛)まで手続き的に生成します。
+晩夏のススキの株を、茎・葉・穂(綿毛)まで手続き的に生成します。
+青い葉に先端や下葉の枯れ込みが混じり、穂は出たばかりで赤みを帯びた銀色。
 
 使い方:
   3Dビュー > サイドバー(N) > 「ススキ」タブ
-  - プリセットを選んで「生成」 (3Dカーソル位置に作られます)
+  - 「ススキを生成」 (3Dカーソル位置に作られます)
   - 生成済みの株を選択して「再生成」で現在の設定を反映
   - 「ライブ更新」をONにすると、パラメータ変更が選択中の株に即反映
   - 「設定を読み込み」で選択中の株のパラメータをパネルに戻せます
 """
 
 bl_info = {
-    "name": "枯れススキ生成 (Dry Susuki Generator)",
+    "name": "ススキ生成 (晩夏)",
     "author": "A_life",
-    "version": (2, 4, 0),
+    "version": (3, 0, 0),
     "blender": (3, 6, 0),
     "location": "3Dビュー > サイドバー(N) > ススキ",
-    "description": "枯れたススキの株(茎・葉・綿毛の穂)を手続き生成",
+    "description": "晩夏のススキの株(茎・葉・穂)を手続き生成",
     "category": "Add Mesh",
 }
 
@@ -284,7 +285,7 @@ TONES = {
     "node":      (1.00, 0.0, 0.60),
     "leaf":      (0.15, 0.0, 0.95),
     "leaf_dead": (1.00, 0.0, 0.80),
-    "leaf_tip":  (0.00, 0.0, 1.15),
+    "leaf_tip":  (0.40, 0.0, 1.10),
     "midrib":    (0.00, 0.0, 1.30),
     "rachis":    (0.45, 0.0, 0.95),
     "spikelet":  (0.30, 0.0, 1.00),
@@ -300,15 +301,8 @@ def vary(tone, rng, amount):
             max(0.0, tone[2] * (1.0 + rng.uniform(-amount, amount))))
 
 
-# プリセットごとの色 (sRGB): 葉・茎 / 枯れた部分 / 穂
-PRESET_COLORS = {
-    "AUTUMN": ((0.72, 0.60, 0.40), (0.42, 0.30, 0.19), (0.92, 0.85, 0.70)),
-    "WINTER": ((0.60, 0.56, 0.48), (0.34, 0.30, 0.26), (0.84, 0.82, 0.77)),
-    "WIND":   ((0.70, 0.59, 0.41), (0.40, 0.30, 0.20), (0.90, 0.84, 0.72)),
-    "SINGLE": ((0.74, 0.62, 0.42), (0.44, 0.32, 0.20), (0.94, 0.88, 0.74)),
-    "FIELD":  ((0.66, 0.57, 0.43), (0.38, 0.31, 0.23), (0.88, 0.84, 0.75)),
-}
-DEFAULT_COLORS = PRESET_COLORS["AUTUMN"]
+# 晩夏の色 (sRGB): 葉・茎(青み) / 枯れた部分(葉先・下葉・根元) / 穂(出たての赤みを帯びた銀色)
+DEFAULT_COLORS = ((0.40, 0.50, 0.27), (0.70, 0.60, 0.40), (0.80, 0.68, 0.62))
 
 
 def srgb_to_linear_1(x):
@@ -878,7 +872,7 @@ def clear_children(root):
 def build_into(root, s, coll):
     parts = generate(s)
     names = {"stem": "Stems", "leaf": "Leaves", "head": "Heads"}
-    mat = get_material(PRESET_COLORS.get(s.preset))
+    mat = get_material(DEFAULT_COLORS)
     objs = []
     if s.join_parts:
         allb = Builder()
@@ -931,65 +925,6 @@ def _on_change(self, context):
         rebuild(root, self)
 
 
-PRESETS = {
-    "AUTUMN": dict(  # 晩秋: 金色でふわふわ
-        stem_count=18, clump_radius=0.22, height=1.6, height_var=0.18, spread=14,
-        stem_bend=0.35, wind_strength=0.15, leaf_per_stem=3, leaf_length=0.55,
-        leaf_droop=1.4, leaf_roll=0.8, leaf_twist=0.6, break_chance=0.3,
-        basal_leaf_count=30, head_length=0.24, raceme_count=16, raceme_length=0.19,
-        raceme_spread=12, raceme_droop=0.9, head_droop=0.7, fluffiness=0.85,
-        spikelet_count=28, hairs_per_spikelet=9, hair_length=0.022,
-        weathering=0.35, head_align=0.8, head_variation=0.6),
-    "WINTER": dict(  # 冬枯れ: 灰色、葉は折れて垂れ、穂は痩せる
-        stem_count=16, clump_radius=0.25, height=1.5, height_var=0.25, spread=18,
-        stem_bend=0.5, wind_strength=0.1, leaf_per_stem=3, leaf_length=0.5,
-        leaf_droop=2.2, leaf_roll=1.4, leaf_twist=1.0, break_chance=0.7,
-        basal_leaf_count=40, head_length=0.22, raceme_count=12, raceme_length=0.16,
-        raceme_spread=18, raceme_droop=1.2, head_droop=0.9, fluffiness=0.6,
-        spikelet_count=18, hairs_per_spikelet=7, hair_length=0.018,
-        weathering=0.9, head_align=0.6, head_variation=0.8),
-    "WIND": dict(  # 風になびく
-        stem_count=22, clump_radius=0.22, height=1.7, height_var=0.15, spread=10,
-        stem_bend=0.3, wind_strength=0.9, leaf_per_stem=3, leaf_length=0.6,
-        leaf_droop=1.0, leaf_roll=0.7, leaf_twist=0.7, break_chance=0.25,
-        basal_leaf_count=30, head_length=0.25, raceme_count=16, raceme_length=0.2,
-        raceme_spread=8, raceme_droop=1.1, head_droop=0.8, fluffiness=0.8,
-        spikelet_count=26, hairs_per_spikelet=8, hair_length=0.022,
-        weathering=0.4, head_align=1.0, head_variation=0.45),
-    "SINGLE": dict(  # 一輪挿し/月見用の一本
-        stem_count=1, clump_radius=0.0, height=1.1, height_var=0.0, spread=0,
-        stem_bend=0.25, wind_strength=0.0, leaf_per_stem=2, leaf_length=0.45,
-        leaf_droop=1.2, leaf_roll=0.7, leaf_twist=0.5, break_chance=0.2,
-        basal_leaf_count=0, head_length=0.26, raceme_count=18, raceme_length=0.2,
-        raceme_spread=12, raceme_droop=0.9, head_droop=0.7, fluffiness=0.9,
-        spikelet_count=32, hairs_per_spikelet=10, hair_length=0.022,
-        weathering=0.2, head_align=1.0, head_variation=0.3),
-    "FIELD": dict(  # 大株(群生)
-        stem_count=60, clump_radius=0.55, height=1.8, height_var=0.25, spread=16,
-        stem_bend=0.4, wind_strength=0.25, leaf_per_stem=2, leaf_length=0.6,
-        leaf_droop=1.6, leaf_roll=0.9, leaf_twist=0.7, break_chance=0.45,
-        basal_leaf_count=80, head_length=0.24, raceme_count=12, raceme_length=0.18,
-        raceme_spread=12, raceme_droop=0.9, head_droop=0.7, fluffiness=0.7,
-        spikelet_count=18, hairs_per_spikelet=6, hair_length=0.02,
-        weathering=0.6, head_align=0.85, head_variation=0.7),
-}
-
-
-def _on_preset(self, context):
-    p = PRESETS.get(self.preset)
-    if not p:
-        return
-    _LOCK[0] = True
-    try:
-        for k, v in p.items():
-            setattr(self, k, v)
-    finally:
-        _LOCK[0] = False
-    if self.preset in PRESET_COLORS:
-        set_material_colors(PRESET_COLORS[self.preset])
-    _on_change(self, context)
-
-
 def _f(name, default, mn, mx, desc="", unit='NONE', subtype='NONE', step=None):
     kw = dict(name=name, default=default, min=mn, max=mx, description=desc,
               update=_on_change, unit=unit, subtype=subtype)
@@ -1004,17 +939,6 @@ def _i(name, default, mn, mx, desc=""):
 
 
 class SusukiSettings(bpy.types.PropertyGroup):
-    preset: EnumProperty(
-        name="プリセット",
-        items=[
-            ("CUSTOM", "カスタム", "現在の値を使用"),
-            ("AUTUMN", "晩秋(金色・ふわふわ)", ""),
-            ("WINTER", "冬枯れ(灰色・折れ葉)", ""),
-            ("WIND", "風になびく", ""),
-            ("SINGLE", "一本(一輪挿し)", ""),
-            ("FIELD", "大株(群生)", ""),
-        ],
-        default="CUSTOM", update=_on_preset)
     live_update: BoolProperty(name="ライブ更新", default=False,
                               description="値を変えると選択中の株を即再生成")
 
@@ -1023,10 +947,10 @@ class SusukiSettings(bpy.types.PropertyGroup):
     clump_radius: _f("株の半径", 0.22, 0.0, 5.0, unit='LENGTH')
     height: _f("高さ", 1.6, 0.1, 5.0, unit='LENGTH')
     height_var: _f("高さのばらつき", 0.18, 0.0, 0.8, subtype='FACTOR')
-    spread: _f("外への開き(度)", 14.0, 0.0, 60.0)
+    spread: _f("外への開き(度)", 12, 0.0, 60.0)
 
     stem_radius: _f("茎の太さ(半径)", 0.0035, 0.0005, 0.03, unit='LENGTH', step=0.01)
-    stem_bend: _f("茎のしなり", 0.35, 0.0, 3.0)
+    stem_bend: _f("茎のしなり", 0.3, 0.0, 3.0)
     stem_segments: _i("茎の分割数", 18, 4, 64)
     stem_sides: _i("茎の断面頂点数", 5, 3, 12)
     node_count: _i("節の数", 4, 0, 8)
@@ -1035,34 +959,34 @@ class SusukiSettings(bpy.types.PropertyGroup):
     wind_strength: _f("風の強さ", 0.15, 0.0, 3.0)
 
     leaf_per_stem: _i("茎ごとの葉数", 3, 0, 8)
-    basal_leaf_count: _i("根元の葉数", 30, 0, 500)
-    leaf_length: _f("葉の長さ", 0.55, 0.05, 2.0, unit='LENGTH')
+    basal_leaf_count: _i("根元の葉数", 40, 0, 500)
+    leaf_length: _f("葉の長さ", 0.6, 0.05, 2.0, unit='LENGTH')
     leaf_width: _f("葉の幅", 0.009, 0.001, 0.05, unit='LENGTH', step=0.01)
     leaf_segments: _i("葉の分割数", 16, 4, 48)
-    leaf_droop: _f("葉の垂れ", 1.4, 0.0, 5.0)
-    leaf_roll: _f("葉の巻き(乾燥)", 0.8, 0.0, 3.0, "乾燥して葉が筒状に巻き込む度合い")
-    leaf_twist: _f("葉のねじれ(回転数)", 0.6, 0.0, 3.0)
-    break_chance: _f("葉の折れ確率", 0.3, 0.0, 1.0, subtype='FACTOR')
+    leaf_droop: _f("葉の垂れ", 1.0, 0.0, 5.0)
+    leaf_roll: _f("葉の巻き(乾燥)", 0.3, 0.0, 3.0, "乾燥して葉が筒状に巻き込む度合い")
+    leaf_twist: _f("葉のねじれ(回転数)", 0.4, 0.0, 3.0)
+    break_chance: _f("葉の折れ確率", 0.1, 0.0, 1.0, subtype='FACTOR')
 
     head_length: _f("穂の長さ", 0.24, 0.03, 0.8, unit='LENGTH')
     head_droop: _f("穂の垂れ", 0.6, 0.0, 4.0)
     raceme_count: _i("穂の枝数", 16, 1, 60)
-    raceme_length: _f("枝の長さ", 0.19, 0.02, 0.6, unit='LENGTH')
-    raceme_spread: _f("枝の開き(度)", 12.0, 0.0, 90.0, "主軸からの枝の角度。小さいほど細くまとまる")
+    raceme_length: _f("枝の長さ", 0.2, 0.02, 0.6, unit='LENGTH')
+    raceme_spread: _f("枝の開き(度)", 10, 0.0, 90.0, "主軸からの枝の角度。小さいほど細くまとまる")
     head_variation: _f("穂のばらつき", 0.6, 0.0, 1.0,
                        "穂ごとの向き・反り・開き・枝数・ふわふわ度の個体差", subtype='FACTOR')
     head_align: _f("なびく向きの揃い", 0.8, 0.0, 1.0,
                    "0: 株の外側へ放射状 / 1: 全部の穂が風向きの方向へ揃って反る", subtype='FACTOR')
-    raceme_droop: _f("枝の反り", 0.9, 0.0, 5.0, "枝がなびく方向へ弓なりに反る強さ")
+    raceme_droop: _f("枝の反り", 0.8, 0.0, 5.0, "枝がなびく方向へ弓なりに反る強さ")
 
-    fluffiness: _f("ふわふわ度", 0.85, 0.0, 1.0, "綿毛の量・長さ・広がり", subtype='FACTOR')
+    fluffiness: _f("ふわふわ度", 0.55, 0.0, 1.0, "綿毛の量・長さ・広がり", subtype='FACTOR')
     spikelet_count: _i("枝あたりの小穂数", 28, 2, 60)
-    hairs_per_spikelet: _i("小穂あたりの毛数", 9, 0, 30)
-    hair_length: _f("綿毛の長さ", 0.022, 0.002, 0.06, unit='LENGTH', step=0.01)
+    hairs_per_spikelet: _i("小穂あたりの毛数", 8, 0, 30)
+    hair_length: _f("綿毛の長さ", 0.02, 0.002, 0.06, unit='LENGTH', step=0.01)
     hair_width: _f("綿毛の太さ", 0.0005, 0.00005, 0.003, unit='LENGTH', step=0.001)
     awns: BoolProperty(name="芒(のぎ)を付ける", default=True, update=_on_change)
 
-    weathering: _f("葉の枯れ込み", 0.35, 0.0, 1.0,
+    weathering: _f("葉の枯れ込み", 0.2, 0.0, 1.0,
                    "葉が「枯れた部分の色」になり千切れる割合 (再生成で反映)", subtype='FACTOR')
     color_variation: _f("色の個体差", 0.12, 0.0, 0.5,
                         "茎・葉・穂ごとの濃淡のばらつき (再生成で反映)", subtype='FACTOR')
@@ -1091,7 +1015,6 @@ def dict_to_settings(s, d):
                     setattr(s, k, v)
                 except Exception:
                     pass
-        s.preset = "CUSTOM"
     finally:
         _LOCK[0] = False
 
@@ -1102,8 +1025,8 @@ def dict_to_settings(s, d):
 
 class SUSUKI_OT_generate(bpy.types.Operator):
     bl_idname = "mesh.susuki_generate"
-    bl_label = "枯れススキを生成"
-    bl_description = "3Dカーソル位置に枯れススキの株を生成"
+    bl_label = "ススキを生成"
+    bl_description = "3Dカーソル位置に晩夏のススキの株を生成"
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
@@ -1187,7 +1110,7 @@ class SUSUKI_OT_reset_material(bpy.types.Operator):
 
     def execute(self, context):
         mat = bpy.data.materials.get(MAT_NAME) or bpy.data.materials.new(MAT_NAME)
-        build_material_nodes(mat, PRESET_COLORS.get(context.scene.susuki.preset))
+        build_material_nodes(mat, DEFAULT_COLORS)
         return {'FINISHED'}
 
 
@@ -1217,12 +1140,11 @@ class _PanelBase:
 
 
 class SUSUKI_PT_main(_PanelBase, bpy.types.Panel):
-    bl_label = "枯れススキ生成"
+    bl_label = "ススキ生成 (晩夏)"
 
     def draw(self, context):
         s = context.scene.susuki
         L = self.layout
-        L.prop(s, "preset")
         col = L.column(align=True)
         col.scale_y = 1.4
         col.operator("mesh.susuki_generate", icon=_icon(*GEN_ICON_CANDIDATES))
