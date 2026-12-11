@@ -16,7 +16,7 @@
 bl_info = {
     "name": "ススキ生成 (晩夏)",
     "author": "A_life",
-    "version": (3, 0, 0),
+    "version": (3, 0, 1),
     "blender": (3, 6, 0),
     "location": "3Dビュー > サイドバー(N) > ススキ",
     "description": "晩夏のススキの株(茎・葉・穂)を手続き生成",
@@ -1102,6 +1102,35 @@ class SUSUKI_OT_load_settings(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class SUSUKI_OT_reset_all(bpy.types.Operator):
+    bl_idname = "mesh.susuki_reset_all"
+    bl_label = "初期値に戻す"
+    bl_description = "すべてのパラメータと色を初期値(晩夏)に戻す"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_confirm(self, event)
+
+    def execute(self, context):
+        s = context.scene.susuki
+        live = s.live_update
+        _LOCK[0] = True
+        try:
+            for p in s.bl_rna.properties:
+                if p.identifier not in _SKIP:
+                    s.property_unset(p.identifier)
+        finally:
+            _LOCK[0] = False
+        mat = bpy.data.materials.get(MAT_NAME)
+        if mat is not None:
+            build_material_nodes(mat, DEFAULT_COLORS)
+        root = find_root(context.active_object)
+        if live and root is not None:
+            rebuild(root, s)
+        self.report({'INFO'}, "初期値に戻しました" + ("" if live or root is None else "(株に反映するには「再生成」)"))
+        return {'FINISHED'}
+
+
 class SUSUKI_OT_reset_material(bpy.types.Operator):
     bl_idname = "material.susuki_reset"
     bl_label = "マテリアルを初期化"
@@ -1154,6 +1183,7 @@ class SUSUKI_PT_main(_PanelBase, bpy.types.Panel):
         row = L.row(align=True)
         row.prop(s, "live_update", toggle=True, icon='REC')
         row.operator("mesh.susuki_load_settings", icon='IMPORT')
+        L.operator("mesh.susuki_reset_all", icon='LOOP_BACK')
         L.prop(s, "seed")
         root = find_root(context.active_object)
         if root is not None:
@@ -1233,7 +1263,7 @@ def menu_func(self, context):
 
 
 CLASSES = [SusukiSettings, SUSUKI_OT_generate, SUSUKI_OT_regenerate,
-           SUSUKI_OT_new_seed, SUSUKI_OT_load_settings, SUSUKI_OT_reset_material, SUSUKI_PT_main] + SUB_PANELS
+           SUSUKI_OT_new_seed, SUSUKI_OT_load_settings, SUSUKI_OT_reset_material, SUSUKI_OT_reset_all, SUSUKI_PT_main] + SUB_PANELS
 
 
 def register():
