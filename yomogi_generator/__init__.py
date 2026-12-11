@@ -18,7 +18,7 @@ v1.1 での主な変更
 bl_info = {
     "name": "Yomogi Generator (ヨモギ生成)",
     "author": "A_life",
-    "version": (1, 9, 0),
+    "version": (1, 10, 0),
     "blender": (3, 6, 0),
     "location": "View3D > Add > Mesh > ヨモギ / サイドバー > ヨモギ",
     "description": "秋 (開花期) のヨモギ (Japanese mugwort) をプロシージャルに生成します",
@@ -336,6 +336,10 @@ def leaf_geometry(length, width_ratio, lobes, depth, slant, teeth, petiole,
 
     局所座標: +Y = 葉の先端方向, +X = 横, +Z = 葉の表 (向軸面).
     Returns (verts, faces, uvs).
+
+    UV: U = 葉脈 (中肋・側脈) からの距離 (0 = 葉脈, 1 = 葉の縁), V = 基部 0 → 先端 1.
+    メッシュは葉脈上の点から縁へ向かう放射状なので、放射の割合がそのまま U になる.
+    シェーダーはこれで葉脈を描く.
     """
     rng = rng or random.Random(0)
     L = length
@@ -355,8 +359,8 @@ def leaf_geometry(length, width_ratio, lobes, depth, slant, teeth, petiole,
     verts, uvs, faces = [], [], []
     tab, ds = _bend_table(L, bend)
 
-    def make_vert(x, y, z):
-        uvs.append((0.5 + x / (2.0 * max(W, 1e-6)), y / L))
+    def make_vert(x, y, z, vein_u):
+        uvs.append((vein_u, max(0.0, y) / L))
         ax = abs(x)
         nx = ax / max(W, 1e-6)
         z += fold * ax + curl * W * nx * nx
@@ -388,7 +392,7 @@ def leaf_geometry(length, width_ratio, lobes, depth, slant, teeth, petiole,
             ax *= side
             key = (round(ax, 9), round(ay, 9))
             if key not in anchor_cache:
-                anchor_cache[key] = make_vert(ax, ay, az)
+                anchor_cache[key] = make_vert(ax, ay, az, 0.0)
             a_idx = anchor_cache[key]
             if abs(x - ax) < 1e-9 and abs(y - ay) < 1e-9:
                 rays.append([a_idx] * (cols + 1))
@@ -397,7 +401,7 @@ def leaf_geometry(length, width_ratio, lobes, depth, slant, teeth, petiole,
             for j in range(1, cols + 1):
                 f = j / cols
                 ray.append(make_vert(ax + (x - ax) * f, ay + (y - ay) * f,
-                                     az + (tilt - az) * f))
+                                     az + (tilt - az) * f, f))
             rays.append(ray)
 
         for i in range(len(rays) - 1):
@@ -891,13 +895,16 @@ def _new_material(name):
 
 
 def _mix(nt, a, b, fac, loc, label):
-    """Mix ノード (カラー). a / b は色の値かソケット, fac はソケット."""
+    """Mix ノード (カラー). a / b は色の値かソケット, fac は値かソケット."""
     m = nt.nodes.new("ShaderNodeMix")
     m.data_type = 'RGBA'
     m.label = label
     m.location = loc
     ins = {sk.identifier: sk for sk in m.inputs}
-    nt.links.new(fac, ins["Factor_Float"])
+    if isinstance(fac, bpy.types.NodeSocket):
+        nt.links.new(fac, ins["Factor_Float"])
+    else:
+        ins["Factor_Float"].default_value = fac
     for key, val in (("A_Color", a), ("B_Color", b)):
         if isinstance(val, bpy.types.NodeSocket):
             nt.links.new(val, ins[key])
@@ -989,13 +996,14 @@ def _finish(mat, color):
 
 
 def make_leaf_material(p):
-    """葉と茎 (1 マテリアル). カラーアトリビュートは使わず、座標とノイズだけで色を作る.
+    """葉と茎 (1 マテリアル). カラーアトリビュートは使わず、UV・座標・ノイズだけで色を作る.
 
-    - 葉ごと・場所ごとの明るさのばらつき、細かな色ムラ
-    - 中肋は明るい黄緑
-    - 下の葉ほど黄葉し (秋)、葉先・縁から茶色く枯れる
-    - 裏は白っぽい綿毛の色
-    - 茎 (UV の U >= 2) は下ほど赤褐色、上は緑
+    実物のヨモギ:
+    - 表は緑 (細かな毛でややくすむ). 葉脈 (中肋と各裂片へ伸びる側脈) は表でくぼみ、やや淡い黄緑
+    - 裏は白い綿毛が密生して灰白色
+    - 花の頃 (秋) は下の葉から黄ばみ、こげ茶色に枯れていく
+    - 茎は縦に筋があり、下部は紫褐色、上部は緑. 灰白色の毛がある
+    UV: 葉は U = 葉脈からの距離 (0 = 葉脈), V = 基部→先端. 茎は U >= 2.
     """
     mat, nt = _new_material("Yomogi_Leaf")
     tc = _node(nt, "ShaderNodeTexCoord", (-1900, 0))
@@ -1004,67 +1012,61 @@ def make_leaf_material(p):
     nt.links.new(tc.outputs["UV"], sep_uv.inputs[0])
     sep_gen = _node(nt, "ShaderNodeSeparateXYZ", (-1700, -250), "高さ (Generated)")
     nt.links.new(tc.outputs["Generated"], sep_gen.inputs[0])
-    u, v, hz = sep_uv.outputs["X"], sep_uv.outputs["Y"], sep_gen.outputs["Z"]
+    u, hz = sep_uv.outputs["X"], sep_gen.outputs["Z"]
 
-    # 中肋からの距離 (0 = 中肋, 1 ≒ 葉の縁)
-    d = _math(nt, 'ABSOLUTE', _math(nt, 'SUBTRACT', u, 0.5, loc=(-1500, 400)), loc=(-1350, 400))
-    d = _math(nt, 'MULTIPLY', d, 2.0, loc=(-1200, 400), label="中肋からの距離")
-
-    # --- 表の色: 2 色の色ムラ + 葉ごとの明るさのばらつき ---
+    # --- 表の色: 2 色の色ムラ + 葉ごとのわずかな明るさの違い ---
     fine = _noise(nt, p.leaf_noise_scale, (-1200, 900))
     top = _mix(nt, p.leaf_color, p.leaf_color2, fine, (-950, 900), "表の色 1 / 2")
     patch = _noise(nt, 14.0, (-1200, 650), "葉ごとのばらつき", obj, 1.0)
-    bright = _ramp(nt, patch, 0.3, 0.7, (-950, 650), "明るさ", 0.7, 1.25)
+    bright = _ramp(nt, patch, 0.3, 0.7, (-950, 650), "明るさ", 0.85, 1.15)
     top = _hsv(nt, top, bright, (-700, 850), "明るさのばらつき")
-    # 中肋は明るい黄緑
-    rib = _ramp(nt, d, 0.07, 0.0, (-950, 400), "中肋")
-    rib = _math(nt, 'MULTIPLY', rib, 0.55, loc=(-750, 400))
-    top = _mix(nt, top, (0.30, 0.36, 0.12), rib, (-500, 800), "中肋の色")
 
-    # --- 黄葉: 下の葉ほど、また株の中で場所によって ---
-    big = _noise(nt, 5.0, (-1200, -50), "黄葉のムラ", obj, 2.0)
-    yel = _math(nt, 'MULTIPLY_ADD', hz, -0.9, 1.0, loc=(-950, -200))      # 下ほど 1
-    yel = _math(nt, 'ADD', yel, big, loc=(-800, -200))
-    thr = 1.55 - p.autumn_amount * 1.1
-    yel = _ramp(nt, yel, thr, thr + 0.35, (-650, -200), "黄葉の度合い")
-    top = _mix(nt, top, p.autumn_color, yel, (-300, 700), "黄葉")
+    # --- 葉脈: U が 0 に近いところ. 中肋は基部ほど太く、側脈は裂片の先へ細くなる ---
+    vein = _ramp(nt, u, 0.05, 0.0, (-950, 400), "葉脈")
+    vfac = _math(nt, 'MULTIPLY', vein, 0.65, loc=(-750, 400))
+    top = _mix(nt, top, p.vein_color, vfac, (-500, 800), "葉脈の色")
 
-    # --- 裏 ---
+    # --- 裏: 白い綿毛 (葉脈も綿毛に覆われるので色は変えない) ---
     geo = _node(nt, "ShaderNodeNewGeometry", (-300, 400))
-    col = _mix(nt, top, p.underside_color, geo.outputs["Backfacing"], (-100, 600), "表 / 裏")
+    col = _mix(nt, top, p.underside_color, geo.outputs["Backfacing"], (-100, 700), "表 / 裏")
 
-    # --- 葉先・縁から枯れる ---
-    edge_n = _noise(nt, 70.0, (-1200, -500), "枯れのムラ", obj, 3.0)
-    e = _math(nt, 'MULTIPLY_ADD', d, 0.7, edge_n, loc=(-950, -500))          # 縁ほど大
-    e = _math(nt, 'MULTIPLY_ADD', v, 0.45, e, loc=(-800, -500))              # 葉先ほど大
-    e = _math(nt, 'MULTIPLY_ADD', yel, 0.45, e, loc=(-650, -500))            # 黄葉した葉ほど大
-    thr = 2.05 - p.dry_edge * 1.0
-    dry = _ramp(nt, e, thr, thr + 0.12, (-500, -500), "枯れ")
-    col = _mix(nt, col, p.dry_color, dry, (100, 500), "枯れ色")
+    # --- 下葉の枯れ: 下の葉ほど 黄ばむ → こげ茶色に枯れる (場所でムラ) ---
+    big = _noise(nt, 6.0, (-1200, -50), "枯れのムラ", obj, 2.0)
+    w = _math(nt, 'MULTIPLY_ADD', hz, -1.0, 1.0, loc=(-950, -200))     # 下ほど 1
+    w = _math(nt, 'ADD', w, big, loc=(-800, -200))
+    thr = 1.75 - p.autumn_amount * 1.0
+    yel = _ramp(nt, w, thr, thr + 0.12, (-600, -150), "黄ばみ")
+    dead = _ramp(nt, w, thr + 0.1, thr + 0.25, (-600, -350), "枯れ")
+    col = _mix(nt, col, p.autumn_color, _math(nt, 'MULTIPLY', yel, 0.85, loc=(-400, -150)),
+               (100, 600), "黄ばみ")
+    col = _mix(nt, col, p.dry_color, dead, (300, 500), "枯れ葉")
 
-    # --- 茎: 下ほど赤褐色、上は緑 ---
+    # --- 茎: 下部は紫褐色、上部は緑. 灰白色の毛で少し白っぽい ---
     stem_n = _noise(nt, 40.0, (-500, -850), "茎の色ムラ", obj, 2.0)
-    sfac = _math(nt, 'MULTIPLY_ADD', hz, -1.4, 1.25, loc=(-300, -850))
+    sfac = _math(nt, 'MULTIPLY_ADD', hz, -1.6, 1.3, loc=(-300, -850))
     sfac = _math(nt, 'ADD', sfac, _math(nt, 'MULTIPLY', stem_n, 0.4, loc=(-300, -1000)),
                  loc=(-150, -850), clamp=True)
     stem = _mix(nt, p.leaf_color2, p.stem_color, sfac, (0, -800), "茎の色 (上 / 下)")
+    stem = _mix(nt, stem, p.underside_color, 0.08, (200, -800), "茎の毛")
     is_stem = _math(nt, 'GREATER_THAN', u, 1.5, loc=(-100, -600), label="茎か?")
-    col = _mix(nt, col, stem, is_stem, (300, 300), "葉 / 茎")
+    col = _mix(nt, col, stem, is_stem, (500, 300), "葉 / 茎")
 
-    # --- 凹凸: 細かなしわ + 中肋の溝 ---
-    bump_n = _noise(nt, 700.0, (0, -400), "しわ", obj, 4.0)
-    hgt = _math(nt, 'MULTIPLY_ADD', rib, -0.8, bump_n, loc=(150, -400))
+    # --- 凹凸: 葉脈は表でくぼむ + 細かなしわ ---
+    bump_n = _noise(nt, 600.0, (0, -400), "しわ", obj, 4.0)
+    hgt = _math(nt, 'MULTIPLY_ADD', vein, -1.0, _math(nt, 'MULTIPLY', bump_n, 0.4,
+                                                       loc=(0, -550)), loc=(150, -400))
     bump = _node(nt, "ShaderNodeBump", (350, -300), "凹凸")
-    _set_input(bump, ["Strength"], 0.3)
-    _set_input(bump, ["Distance"], 0.0005)
+    _set_input(bump, ["Strength"], 0.4)
+    _set_input(bump, ["Distance"], 0.0004)
     nt.links.new(hgt, bump.inputs["Height"])
 
-    _bsdf(nt, col, p.leaf_roughness, p.leaf_sheen, bump.outputs["Normal"])
+    _bsdf(nt, col, p.leaf_roughness, p.leaf_sheen, bump.outputs["Normal"], loc=(750, 0))
     return _finish(mat, p.leaf_color)
 
 
 def make_flower_material(p):
-    """頭花. 頭花ごとに色が違い、一部は褐色に枯れる. 付け根側 (総苞) は灰緑色の綿毛."""
+    """頭花. 下向きの小さな壺形で、総苞は灰白色の綿毛、先から淡褐色の小花がのぞく.
+    頭花ごとに色が少し違い、一部は咲き終わってこげ茶色."""
     mat, nt = _new_material("Yomogi_Flower")
     tc = _node(nt, "ShaderNodeTexCoord", (-1500, 0))
     obj = tc.outputs["Object"]
@@ -1075,17 +1077,17 @@ def make_flower_material(p):
     hfac = _ramp(nt, head, 0.35, 0.65, (-900, 300), "花の色 1 / 2 の割合")
     col = _mix(nt, p.flower_color, p.flower_color2, hfac, (-650, 300), "花の色 1 / 2")
     speck = _noise(nt, 3000.0, (-1100, 0), "小花のつぶつぶ", obj, 2.0)
-    bright = _ramp(nt, speck, 0.3, 0.7, (-900, 0), "明るさ", 0.75, 1.2)
+    bright = _ramp(nt, speck, 0.3, 0.7, (-900, 0), "明るさ", 0.8, 1.15)
     col = _hsv(nt, col, bright, (-450, 250), "つぶつぶ")
-    # 咲き終わって褐色になった頭花
+    # 付け根側 (UV の V が小さい) は総苞: 灰白色の綿毛
+    inv = _ramp(nt, sep_uv.outputs["Y"], 0.7, 0.4, (-900, -300), "総苞")
+    inv = _math(nt, 'MULTIPLY', inv, 0.45, loc=(-700, -300))
+    col = _mix(nt, col, p.underside_color, inv, (-250, 50), "総苞の色")
+    # 咲き終わってこげ茶色になった頭花
     old = _noise(nt, 30.0, (-1100, -600), "咲き終わり", obj, 2.0)
     old = _ramp(nt, old, 0.6, 0.68, (-900, -600), "咲き終わりの割合")
-    old = _math(nt, 'MULTIPLY', old, 0.8, loc=(-700, -600))
-    col = _mix(nt, col, p.dry_color, old, (-250, 150), "咲き終わり")
-    # 付け根側 (UV の V が小さい) は総苞: 灰緑色の綿毛
-    inv = _ramp(nt, sep_uv.outputs["Y"], 0.55, 0.3, (-900, -300), "総苞")
-    inv = _math(nt, 'MULTIPLY', inv, 0.8, loc=(-700, -300))
-    col = _mix(nt, col, p.underside_color, inv, (-50, 50), "総苞の色")
+    old = _math(nt, 'MULTIPLY', old, 0.7, loc=(-700, -600))
+    col = _mix(nt, col, p.dry_color, old, (-50, 150), "咲き終わり")
     _bsdf(nt, col, 0.8, 0.4, loc=(200, 0))
     return _finish(mat, p.flower_color)
 
@@ -1154,34 +1156,36 @@ class MESH_OT_yomogi_add(bpy.types.Operator):
     # 品質・色
     detail: FloatProperty(name="ディテール", default=1.0, min=0.3, max=3.0)
     leaf_color: FloatVectorProperty(name="葉 (表) 色 1", subtype='COLOR', size=3,
-                                    default=(0.05, 0.12, 0.03), min=0.0, max=1.0)
+                                    default=(0.050, 0.100, 0.030), min=0.0, max=1.0)
     leaf_color2: FloatVectorProperty(name="葉 (表) 色 2", subtype='COLOR', size=3,
-                                     default=(0.10, 0.16, 0.04), min=0.0, max=1.0,
-                                     description="色 1 とノイズで混ぜて色ムラを作る")
-    underside_color: FloatVectorProperty(name="葉 (裏・白い綿毛)", subtype='COLOR', size=3,
-                                         default=(0.45, 0.50, 0.42), min=0.0, max=1.0)
+                                     default=(0.075, 0.125, 0.040), min=0.0, max=1.0,
+                                     description="色 1 とノイズで混ぜて色ムラを作る. 茎の上部の色にも使う")
     leaf_noise_scale: FloatProperty(name="色ムラの細かさ", default=25.0, min=0.0, max=500.0)
+    vein_color: FloatVectorProperty(name="葉脈 (表)", subtype='COLOR', size=3,
+                                    default=(0.120, 0.170, 0.055), min=0.0, max=1.0,
+                                    description="中肋と側脈. 表ではくぼんでやや淡い黄緑")
+    underside_color: FloatVectorProperty(name="葉の裏 (白い綿毛)", subtype='COLOR', size=3,
+                                         default=(0.42, 0.44, 0.39), min=0.0, max=1.0,
+                                         description="頭花の総苞、茎の毛にも使う")
+    autumn_amount: FloatProperty(name="下葉の枯れ具合", default=0.3, min=0.0, max=1.0,
+                                 subtype='FACTOR',
+                                 description="花の頃は下の葉から黄ばみ、こげ茶色に枯れる")
+    autumn_color: FloatVectorProperty(name="黄ばんだ葉", subtype='COLOR', size=3,
+                                      default=(0.13, 0.13, 0.04), min=0.0, max=1.0)
+    dry_color: FloatVectorProperty(name="枯れ葉・咲き終わり", subtype='COLOR', size=3,
+                                   default=(0.045, 0.032, 0.020), min=0.0, max=1.0)
+    stem_color: FloatVectorProperty(name="茎 (下部・紫褐色)", subtype='COLOR', size=3,
+                                    default=(0.075, 0.040, 0.045), min=0.0, max=1.0,
+                                    description="茎は下ほどこの色、上は葉の色 2")
     leaf_roughness: FloatProperty(name="葉の粗さ", default=0.6, min=0.0, max=1.0,
                                   subtype='FACTOR')
     leaf_sheen: FloatProperty(name="綿毛のつや (Sheen)", default=0.5, min=0.0, max=1.0,
                               subtype='FACTOR')
     flower_color: FloatVectorProperty(name="花 色 1", subtype='COLOR', size=3,
-                                      default=(0.36, 0.26, 0.13), min=0.0, max=1.0)
+                                      default=(0.20, 0.13, 0.065), min=0.0, max=1.0)
     flower_color2: FloatVectorProperty(name="花 色 2", subtype='COLOR', size=3,
-                                       default=(0.42, 0.36, 0.16), min=0.0, max=1.0,
+                                       default=(0.26, 0.20, 0.09), min=0.0, max=1.0,
                                        description="色 1 とノイズで混ぜて色ムラを作る")
-    autumn_color: FloatVectorProperty(name="黄葉の色", subtype='COLOR', size=3,
-                                      default=(0.30, 0.26, 0.05), min=0.0, max=1.0)
-    autumn_amount: FloatProperty(name="黄葉の量", default=0.25, min=0.0, max=1.0,
-                                 subtype='FACTOR', description="下の葉ほど黄色くなる")
-    dry_color: FloatVectorProperty(name="枯れ色", subtype='COLOR', size=3,
-                                   default=(0.13, 0.075, 0.035), min=0.0, max=1.0,
-                                   description="葉先・縁の枯れ、咲き終わった頭花")
-    dry_edge: FloatProperty(name="葉先・縁の枯れ", default=0.35, min=0.0, max=1.0,
-                            subtype='FACTOR')
-    stem_color: FloatVectorProperty(name="茎の色 (下部)", subtype='COLOR', size=3,
-                                    default=(0.16, 0.07, 0.04), min=0.0, max=1.0,
-                                    description="茎は下ほどこの色、上は葉の色 2")
 
     def draw(self, context):
         col = self.layout.column()
@@ -1219,8 +1223,8 @@ class MESH_OT_yomogi_add(bpy.types.Operator):
 
         box = col.box()
         box.label(text="色", icon='COLOR')
-        for n in ("leaf_color", "leaf_color2", "underside_color", "leaf_noise_scale",
-                  "autumn_color", "autumn_amount", "dry_color", "dry_edge",
+        for n in ("leaf_color", "leaf_color2", "leaf_noise_scale", "vein_color",
+                  "underside_color", "autumn_amount", "autumn_color", "dry_color",
                   "stem_color", "leaf_roughness", "leaf_sheen",
                   "flower_color", "flower_color2"):
             box.prop(self, n)
