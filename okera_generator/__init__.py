@@ -13,7 +13,7 @@
 bl_info = {
     "name": "Okera Generator (オケラ生成)",
     "author": "Claude",
-    "version": (3, 10, 0),
+    "version": (3, 10, 1),
     "blender": (3, 4, 0),
     "location": "View3D > Add > Mesh > オケラ / サイドバー(N) > オケラ",
     "description": "キク科の多年草オケラ (Atractylodes japonica) を手続き的に生成します",
@@ -34,7 +34,7 @@ GOLDEN = math.radians(137.507764)
 # 部位の番号（構築中は face.material_index に入れ、最後に 0=緑 / 1=花 にまとめる）
 (MAT_STEM, MAT_LEAF, MAT_BRACT, MAT_INVOL,
  MAT_MAGENTA, MAT_WHITE, MAT_PINK, MAT_STYLE_TIP) = range(8)
-MAT_VERSION = 7
+MAT_VERSION = 8
 
 
 # ---------------------------------------------------------------------------
@@ -418,7 +418,7 @@ def add_leaf(bm, M, size, n_lobes, p, rng, host_r=0.0):
     arch = 0.10                               # 葉柄のゆるい反り上がり
     dr = p.leaf_droop * 0.35
     irr = p.leaf_irregularity
-    fold = 0.15
+    fold = 0.08
 
     # --- 裂片: (向き α, 長さ L, 半幅 W, 最大幅の位置)
     lobes = []
@@ -481,8 +481,7 @@ def add_leaf(bm, M, size, n_lobes, p, rng, host_r=0.0):
             r = lobe_radius(li, theta)
             if r > best:
                 best, bi = r, li
-        best *= 1.0 + irr * (0.04 * math.sin(theta * 7.0 + ph[0]) + 0.025 * math.sin(theta * 13.0 + ph[1])
-                             + 0.012 * math.sin(theta * 29.0 + ph[3]))
+        best *= 1.0 + irr * (0.035 * math.sin(theta * 5.0 + ph[0]) + 0.015 * math.sin(theta * 11.0 + ph[1]))
         return max(best, pw), bi
 
     def nearest(theta):
@@ -502,14 +501,22 @@ def add_leaf(bm, M, size, n_lobes, p, rng, host_r=0.0):
     Me = M @ frame_x(end, tdir, UP)
 
     def blade_pt(theta, rho, li):
-        alpha, L, W, peak = lobes[li]
-        # 中肋からの横距離（なめらかな V 字）。最も近い裂片の中肋を基準にするので境目でも連続
-        lat = rho * math.sin(theta - lobe_mid(li, rho))
-        e = W * 0.25
-        z = fold * (math.sqrt(lat * lat + e * e) - e)
-        z += tilts[li] * lat * min(1.0, rho / L)          # 裂片ごとの傾き
+        # 各裂片の「V 字の折れ」と「傾き」を、角度の近さで重み付けしてなめらかに混ぜる
+        # （裂片の境目で切り替えると折れ目＝しわになるため）
+        zs, ws = 0.0, 0.0
+        for k, (alpha, L, W, peak) in enumerate(lobes):
+            mid = lobe_mid(k, rho)
+            d = theta - mid
+            wgt = math.exp(-(d / 0.35) ** 2) + 1e-9
+            lat = rho * math.sin(d)
+            e = W * 0.3
+            zk = fold * (math.sqrt(lat * lat + e * e) - e) + tilts[k] * lat * min(1.0, rho / L)
+            zs += zk * wgt
+            ws += wgt
+        # 葉の中心付近は折れを弱めて平らに（放射状の筋を防ぐ）
+        c = min(1.0, rho / (lmax * 0.3))
+        z = zs / ws * (c * c * (3.0 - 2.0 * c))
         z -= dr * rho * rho / lmax
-        z += irr * 0.06 * W * (rho / lmax) ** 2 * math.sin(theta * 9.0 + ph[2])   # 縁の波打ち
         return Me @ Vector((rho * math.cos(theta), rho * math.sin(theta), z))
 
     lmax = max(l[1] for l in lobes)
@@ -890,7 +897,7 @@ def make_materials(flower_color):
     leaf = _ramp_material(   # 葉: UV.x（基部→先端）基部は黄緑、全体は濃い緑。光沢あり
         "Okera_Leaf", 0,
         ((0.0, (0.16, 0.24, 0.05)), (0.15, (0.06, 0.15, 0.025)), (0.8, (0.04, 0.12, 0.02)),
-         (1.0, (0.07, 0.14, 0.03))), rough=0.3, sss=0.08, noise=0.2)
+         (1.0, (0.07, 0.14, 0.03))), rough=0.5, sss=0.08, noise=0.2)
     bract = _ramp_material(  # 苞葉・総苞: 基部は淡緑、先端の刺は紫褐色
         "Okera_Bract", 0,
         ((0.0, (0.22, 0.30, 0.09)), (0.35, (0.08, 0.20, 0.04)), (0.75, (0.07, 0.17, 0.035)),
