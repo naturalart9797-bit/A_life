@@ -15,7 +15,7 @@
 bl_info = {
     "name": "セイタカアワダチソウ（晩夏）Goldenrod Late Summer",
     "author": "A_life",
-    "version": (1, 2, 0),
+    "version": (1, 3, 0),
     "blender": (3, 6, 0),
     "location": "View3D > サイドバー > Goldenrod / 追加 > メッシュ",
     "description": "晩夏のセイタカアワダチソウの群落を手続き的に生成します",
@@ -39,18 +39,15 @@ COLLECTION_NAME = "Goldenrod_LateSummer"
 #   (キー, マテリアル名, 色 sRGB 0-255, ラフネス)
 # ---------------------------------------------------------------------------
 MATERIAL_DEFS = [
-    ("STEM",        "GR_茎",              (96, 122, 52),  0.6),
-    ("STEM_BASE",   "GR_茎の根元",         (112, 72, 48),  0.6),
-    ("LEAF",        "GR_葉",              (58, 92, 40),   0.55),
-    ("LEAF_UPPER",  "GR_葉（上の若い葉）",  (84, 112, 42),  0.55),
-    ("LEAF_DRY",    "GR_枯れ葉",           (122, 96, 54),  0.7),
-    ("BUD",         "GR_つぼみ",           (132, 150, 50), 0.65),
-    ("BUD_RIPE",    "GR_つぼみ（色づき）",   (190, 180, 42), 0.65),
-    ("FLOWER",      "GR_花",              (238, 188, 18), 0.7),
-    ("FLOWER_LIGHT", "GR_花（明るい）",      (255, 218, 40), 0.7),
-    ("INVOLUCRE",   "GR_総苞",             (150, 155, 52), 0.65),
+    ("STEM",   "GR_茎",     (96, 122, 52),  0.6),
+    ("LEAF",   "GR_葉",     (62, 96, 40),   0.55),
+    ("BUD",    "GR_つぼみ", (150, 160, 48), 0.65),
+    ("FLOWER", "GR_花",     (240, 192, 20), 0.7),
 ]
 M = {key: i for i, (key, *_rest) in enumerate(MATERIAL_DEFS)}
+# 部位の呼び分けは残しつつ、マテリアルは 4 つにまとめる
+M.update(STEM_BASE=M["STEM"], LEAF_UPPER=M["LEAF"], LEAF_DRY=M["LEAF"], BUD_RIPE=M["BUD"],
+         FLOWER_LIGHT=M["FLOWER"], INVOLUCRE=M["BUD"])
 
 
 def srgb_to_linear(c):
@@ -339,13 +336,13 @@ def panicle(b, rng, p, spine, t0, t1, H, scale, bloom, var, lean_dir, head_size)
     br_max = H * 0.13 * scale ** 0.5 * rng.uniform(0.8, 1.2)
     ang_bias = rng.uniform(-8, 8) * var          # 株ごとに枝の開き具合が違う
     lop_dir = rng.uniform(0, 6.283)              # 花序が片側に偏る方向
-    lop = rng.uniform(0.0, 0.45) * var
+    lop = rng.uniform(0.0, 0.15) * var
     phi = rng.uniform(0, 6.283)
     for i in range(n_br):
         tb = i / n_br  # 0=花序の下端, 1=先端
         t = lerp(t0, t1 - 0.012, tb) + rng.uniform(-0.004, 0.004) * var
-        phi += GOLDEN_ANGLE + rng.uniform(-0.35, 0.35) * var
-        if rng.random() < 0.07 * var:
+        phi += GOLDEN_ANGLE + rng.gauss(0, 0.18) * (0.3 + var)
+        if rng.random() < 0.03 * var:
             continue  # ところどころ枝が欠ける
         origin = spine.at(t)
         T = spine.tangent(t)
@@ -354,10 +351,10 @@ def panicle(b, rng, p, spine, t0, t1, H, scale, bloom, var, lean_dir, head_size)
         side_k = 1.0 + lop * math.cos(phi - lop_dir)
         Lb = br_max * ((1.0 - tb) ** 0.85 * 0.9 + 0.1) * side_k
         Lb *= lerp(1.0, rng.uniform(0.6, 1.2), var)
-        ang = math.radians(lerp(46, 18, tb) + ang_bias + rng.uniform(-9, 9) * var)
+        ang = math.radians(lerp(46, 18, tb) + ang_bias + rng.gauss(0, 6) * (0.3 + var))
         d0 = (T * math.cos(ang) + out * math.sin(ang)).normalized()
-        arch = p.arch * lerp(1.0, rng.uniform(0.4, 1.5), var) * (1.0 - 0.5 * tb)
-        side_bend = rng.uniform(-0.35, 0.35) * var + 0.15 * var * lean_dir.cross(out).z
+        arch = p.arch * lerp(1.0, rng.uniform(0.8, 1.25), var) * (1.0 - 0.5 * tb)
+        side_bend = rng.gauss(0, 0.06) * var
         segs = 6
         bpts, bdirs = path_points(origin, d0, Lb, arch, side_bend, segs)
         brad = [lerp(0.0013, 0.0005, k / segs) for k in range(segs + 1)]
@@ -383,7 +380,7 @@ def panicle(b, rng, p, spine, t0, t1, H, scale, bloom, var, lean_dir, head_size)
                 so = side_of(sd) * (1 if rng.random() < 0.5 else -1)
                 sd2 = (sd * 0.8 + so * rng.uniform(0.3, 0.7) + UP * 0.2).normalized()
                 sL = Lb * rng.uniform(0.2, 0.45)
-                spts, sdirs = path_points(bpts[k], sd2, sL, arch * 0.6, rng.uniform(-0.3, 0.3) * var, 3)
+                spts, sdirs = path_points(bpts[k], sd2, sL, arch * 0.6, rng.gauss(0, 0.06) * var, 3)
                 tube(b, spts, [0.0007, 0.0006, 0.0005, 0.0004], [M["STEM"]], 3, cap=False)
                 heads_along(b, spts, sdirs, 0.1, int(sL * 220 * p.head_density), head_size * 0.95,
                             bloom_here, rng)
@@ -403,26 +400,19 @@ def build_plant(rng, p):
     bloom = clamp(p.bloom * rng.uniform(0.55, 1.15)) if p.bloom_var else p.bloom
     head_size = 0.0058
 
-    # --- 茎の中心線：傾き＋ゆるい複数の曲がり＋先端のうなだれ ---
+    # --- 茎の中心線：わずかな傾き＋節ごとの小さな角度のずれ（急な曲がりは作らない） ---
     lean_dir = horiz(rng.uniform(0, 6.283))
-    tilt = math.tan(math.radians(p.lean) * rng.uniform(0.2, 1.0))
-    bends = []
-    for _ in range(3):
-        bends.append((horiz(rng.uniform(0, 6.283)), rng.uniform(0.004, 0.02) * var * H,
-                      rng.uniform(0.6, 2.6), rng.uniform(0, 6.283)))
-    nod_dir = (lean_dir + horiz(rng.uniform(0, 6.283)) * 0.6 * var).normalized()
-    nod = rng.uniform(0.02, 0.07 + 0.05 * var) * H
+    tilt = math.radians(p.lean * rng.uniform(0.2, 1.0))
+    axis = (UP * math.cos(tilt) + lean_dir * math.sin(tilt)).normalized()
     N = 28
-    pts = []
-    for i in range(N + 1):
-        t = i / N
-        off = lean_dir * (tilt * H * t * t ** 0.3)
-        for bd, amp, freq, ph in bends:
-            off += bd * (amp * math.sin(t * math.pi * freq + ph) - amp * math.sin(ph)) * t
-        top = max(0.0, (t - 0.86) / 0.14)
-        off += nod_dir * (nod * top * top)
-        z = H * t - nod * 0.5 * top * top
-        pts.append(Vector((off.x, off.y, z)))
+    jit = math.tan(math.radians(2.5)) * var  # 1 節あたりの角度のずれ
+    dev = Vector((0.0, 0.0, 0.0))
+    pos = Vector((0.0, 0.0, 0.0))
+    pts = [pos.copy()]
+    for i in range(N):
+        dev = dev * 0.55 + Vector((rng.gauss(0, 1), rng.gauss(0, 1), 0.0)) * jit
+        pos = pos + (axis + dev).normalized() * (H / N)
+        pts.append(pos.copy())
     spine = Spine(pts)
 
     r_base = 0.0065 * (H / 1.8) ** 0.6 * lerp(1.0, rng.uniform(0.85, 1.15), var)
@@ -439,7 +429,7 @@ def build_plant(rng, p):
     for i in range(n_leaves):
         tl = i / max(1, n_leaves - 1)
         t = lerp(leaf_start, leaf_end, tl) + rng.uniform(-0.006, 0.006) * (0.5 + var)
-        phi += GOLDEN_ANGLE + rng.uniform(-0.45, 0.45) * (0.4 + var)
+        phi += GOLDEN_ANGLE + rng.gauss(0, 0.2) * (0.3 + var)  # 向き（方位）のばらつき
         withered = tl < p.withered * rng.uniform(0.7, 1.3)
         if withered and rng.random() < 0.45:
             continue  # 下葉はすでに落ちている
@@ -450,19 +440,18 @@ def build_plant(rng, p):
         size_t = math.sin(math.pi * clamp(0.25 + 0.75 * tl)) * 0.55 + 0.45
         size_t *= 1.0 - 0.45 * tl * tl
         L = p.leaf_length * size_t * lerp(1.0, rng.uniform(0.7, 1.25), var) * (H / 1.8) ** 0.3
-        if rng.random() < 0.06 * var:
-            L *= rng.uniform(0.4, 0.7)  # 虫食い・生育不良の短い葉
+        if rng.random() < 0.03 * var:
+            L *= rng.uniform(0.6, 0.8)  # 虫食い・生育不良の短い葉
         W = L * rng.uniform(0.08, 0.115)
-        ang = math.radians(lerp(58, 38, tl) + rng.uniform(-14, 14) * (0.4 + var))
+        ang = math.radians(lerp(58, 38, tl) + rng.gauss(0, 7) * (0.3 + var))  # 開き角のばらつき
         d = (T * math.cos(ang) + out * math.sin(ang)).normalized()
-        droop = lerp(0.55, 0.2, tl) * lerp(1.0, rng.uniform(0.4, 1.7), var)
+        droop = lerp(0.55, 0.2, tl) * lerp(1.0, rng.uniform(0.75, 1.3), var)
         fold = rng.uniform(0.15, 0.45)
-        twist = rng.uniform(-0.7, 0.7) * var
-        curl = rng.uniform(-0.35, 0.35) * var
+        twist = rng.gauss(0, 0.15) * var
+        curl = rng.gauss(0, 0.06) * var
         if withered:
             droop += rng.uniform(0.6, 1.6)
             fold += 0.3
-            twist *= 2.0
             mat = M["LEAF_DRY"]
         else:
             mat = M["LEAF_UPPER"] if rng.random() < tl ** 2 * 0.9 else M["LEAF"]
@@ -484,7 +473,7 @@ def build_plant(rng, p):
             Ls = H * rng.uniform(0.12, 0.22)
             ang = math.radians(rng.uniform(20, 35))
             d0 = (T * math.cos(ang) + out * math.sin(ang)).normalized()
-            sp, sdirs = path_points(o, d0, Ls, -0.25, rng.uniform(-0.2, 0.2), 6)
+            sp, sdirs = path_points(o, d0, Ls, -0.1, rng.gauss(0, 0.05) * var, 6)
             tube(b, sp, [lerp(0.0022, 0.0009, k / 6) for k in range(7)], [M["STEM"]], 4)
             sub = Spine(sp)
             panicle(b, rng, p, sub, 0.45, 1.0, Ls * 1.6, 0.35, clamp(bloom * 0.8), var, lean_dir,
@@ -503,10 +492,11 @@ class GoldenrodSettings(bpy.types.PropertyGroup):
     radius: FloatProperty(name="群落の半径", default=0.6, min=0.0, max=20.0, unit='LENGTH')
     height: FloatProperty(name="草丈", default=1.8, min=0.4, max=3.5, unit='LENGTH')
     height_var: FloatProperty(name="草丈のばらつき", default=0.15, min=0.0, max=0.5, subtype='FACTOR')
-    lean: FloatProperty(name="傾き（度）", default=7.0, min=0.0, max=30.0)
+    lean: FloatProperty(name="傾き（度）", default=4.0, min=0.0, max=30.0,
+                         description="茎全体の傾き。株ごとにこの値以下でばらつく")
     variation: FloatProperty(
         name="自然なゆらぎ", default=0.6, min=0.0, max=1.0, subtype='FACTOR',
-        description="茎の曲がり・枝や葉の長さ・角度・ねじれ・花序の偏りなど、形の不揃いさ",
+        description="茎の節・葉・枝ごとの微妙な角度や長さのばらつき",
     )
     leaf_density: FloatProperty(name="葉の密度", default=1.0, min=0.2, max=2.5)
     leaf_length: FloatProperty(name="葉の長さ", default=0.13, min=0.03, max=0.25, unit='LENGTH')
