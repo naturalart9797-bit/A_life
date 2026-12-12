@@ -149,7 +149,7 @@ def build_layer_group():
 
     # per-cell radius (in cell units) and presence
     rr = b.math('MULTIPLY', R, R)
-    rad = b.math('MULTIPLY', gi.outputs["Size"], b.math('MULTIPLY_ADD', rr, 0.75, 0.25))
+    rad = b.math('MULTIPLY', gi.outputs["Size"], b.math('MULTIPLY_ADD', R, 0.65, 0.35))
     present = b.math('LESS_THAN', G, gi.outputs["Density"])
     x = b.math('DIVIDE', vor.outputs["Distance"], rad)
 
@@ -185,23 +185,23 @@ def build_layer_group():
 PARAMS = [
     # name, kind, default, min, max
     ("Seed", "F", 0.0, -1000.0, 1000.0),
-    ("Relief", "F", 1.0, 0.0, 10.0),
+    ("Relief", "F", 2.0, 0.0, 10.0),
     ("Crater Scale", "F", 3.0, 0.5, 20.0),
-    ("Crater Density", "F", 0.75, 0.0, 1.0),
-    ("Crater Size", "F", 0.38, 0.05, 0.5),
+    ("Crater Density", "F", 1.0, 0.0, 1.0),
+    ("Crater Size", "F", 0.42, 0.05, 0.5),
     ("Crater Depth", "F", 0.22, 0.0, 1.0),
     ("Small Crater Amount", "F", 0.8, 0.0, 2.0),
     ("Mare Amount", "F", 0.5, 0.0, 1.0),
-    ("Mare Softness", "F", 0.12, 0.01, 0.5),
+    ("Mare Softness", "F", 0.04, 0.01, 0.5),
     ("Mare Scale", "F", 1.6, 0.2, 6.0),
     ("Near Side Bias", "F", 0.35, 0.0, 1.0),
     ("Mare Crater Reduction", "F", 0.75, 0.0, 1.0),
-    ("Highland Color", "C", (0.20, 0.19, 0.18, 1.0), None, None),
-    ("Mare Color", "C", (0.060, 0.060, 0.064, 1.0), None, None),
+    ("Highland Color", "C", (0.25, 0.24, 0.225, 1.0), None, None),
+    ("Mare Color", "C", (0.058, 0.060, 0.066, 1.0), None, None),
     ("Mare Color 2", "C", (0.080, 0.071, 0.060, 1.0), None, None),
     ("Albedo Variation", "F", 0.25, 0.0, 1.0),
     ("Fresh Crater Brightness", "F", 0.6, 0.0, 3.0),
-    ("Fresh Crater Fraction", "F", 0.08, 0.0, 1.0),
+    ("Fresh Crater Fraction", "F", 0.03, 0.0, 1.0),
     ("Ray Strength", "F", 0.6, 0.0, 2.0),
     ("Ray Density", "F", 0.25, 0.0, 1.0),
     ("Ray Length", "F", 0.6, 0.05, 2.0),
@@ -243,6 +243,21 @@ def build_surface_group():
     b.link(b.math('ADD', thr, I["Mare Softness"]), mr.inputs["From Max"])
     mare = mr.outputs["Result"]
 
+    # round impact basins (Imbrium / Serenitatis / Crisium type), near-side biased
+    bv = b.node("ShaderNodeTexVoronoi", voronoi_dimensions='4D', feature='F1')
+    b.link(P, bv.inputs["Vector"])
+    b.link(b.math('MULTIPLY', I["Mare Scale"], 0.9), bv.inputs["Scale"])
+    b.link(b.math('ADD', seedw, 5.0), bv.inputs["W"])
+    bsep = b.node("ShaderNodeSeparateColor")
+    b.link(bv.outputs["Color"], bsep.inputs["Color"])
+    brad = b.math('MULTIPLY_ADD', bsep.outputs[0], 0.15, 0.25)
+    bnear = b.smooth(-0.3, 0.5, b.vmath('DOT_PRODUCT', b.vmath('NORMALIZE', bv.outputs["Position"]), (0.0, -1.0, 0.0)))
+    bnear = b.math('MULTIPLY_ADD', b.math('SUBTRACT', bnear, 1.0), I["Near Side Bias"], 1.0)
+    bpresent = b.math('LESS_THAN', bsep.outputs[1], b.math('MULTIPLY', b.math('MULTIPLY', I["Mare Amount"], 1.1), bnear))
+    bdist = b.math('MULTIPLY_ADD', b.math('SUBTRACT', edge_n, 0.5), 0.12, bv.outputs["Distance"])
+    bmask = b.math('MULTIPLY', b.smooth_inv(b.math('MULTIPLY', brad, 0.85), brad, bdist), bpresent)
+    mare = b.math('MAXIMUM', mare, bmask)
+
     # ---- craters: several Voronoi octaves -------------------------------------
     keep = b.math('SUBTRACT', 1.0, b.math('MULTIPLY', mare, I["Mare Crater Reduction"]))
     height = None
@@ -281,7 +296,7 @@ def build_surface_group():
     rdir = b.vmath('NORMALIZE', b.vmath('SUBTRACT', P, rv.outputs["Position"]))
     streak = b.noise(b.vmath('SCALE', rdir, scale=25.0), 1.0, 2.0,
                      w=b.math('MULTIPLY', rsep.outputs[1], 100.0))
-    streak = b.smooth(0.58, 0.75, streak)
+    streak = b.smooth(0.5, 0.68, streak)
     fall = b.smooth_inv(0.0, I["Ray Length"], rv.outputs["Distance"])
     core = b.smooth_inv(0.0, 0.08, rv.outputs["Distance"])
     rays = b.math('MULTIPLY', b.math('MAXIMUM', b.math('MULTIPLY', streak, fall), core), rpresent)
