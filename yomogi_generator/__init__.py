@@ -18,7 +18,7 @@ v1.1 での主な変更
 bl_info = {
     "name": "Yomogi Generator (ヨモギ生成)",
     "author": "A_life",
-    "version": (1, 10, 0),
+    "version": (1, 11, 0),
     "blender": (3, 6, 0),
     "location": "View3D > Add > Mesh > ヨモギ / サイドバー > ヨモギ",
     "description": "秋 (開花期) のヨモギ (Japanese mugwort) をプロシージャルに生成します",
@@ -153,23 +153,41 @@ def _lobe_points(out, origin_x, origin_y, th, lk, w, base_hw, teeth_lo, teeth_hi
     放射の起点は裂片の中心線上 (基部では中肋上) に置く. 同じ s の下縁・上縁の点は
     同じ起点を共有するので、裂片がどんな形でもメッシュが折り返さない.
     """
-    ax_x, ax_y = math.sin(th), math.cos(th)
-    nx, ny = -math.cos(th), math.sin(th)        # 軸に垂直 (葉先側)
+    # 中心線 (= 側脈) は弧を描き、先へ行くほど葉先の方へ曲がる.
+    # 角度 a(s) = th - bend_k * s (+ ゆるいうねり). 積分して座標を求める.
+    bend_k = max(0.0, curve)                    # 全長での曲がり (rad)
     inv = 1.0 / max(math.sin(th), 0.2)
+    nsub = 64
+    cl = [(0.0, 0.0, th)]
+    x = y = 0.0
+    for i in range(1, nsub + 1):
+        sm = (i - 0.5) / nsub
+        a = th - bend_k * sm ** 1.3
+        x += math.sin(a) * lk / nsub
+        y += math.cos(a) * lk / nsub
+        cl.append((x, y, th - bend_k * (i / nsub) ** 1.3))
+
+    def center(s):
+        f = min(max(s, 0.0), 1.0) * nsub
+        i = min(int(f), nsub - 1)
+        t = f - i
+        x0, y0, a0 = cl[i]
+        x1, y1, a1 = cl[i + 1]
+        return x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, a0 + (a1 - a0) * t
 
     def pt(s, side, teeth):
         # 上縁 (葉先側) はやや幅広く、下縁はまっすぐ気味 (左右非対称)
         core = _lobe_core(s, w) * (1.0 + asym if side > 0 else 1.0 - 0.6 * asym)
         core *= 1.0 + _wobble(s, wob_hi if side > 0 else wob_lo) * _smooth(s / 0.3)
         hw = base_hw + (core - base_hw) * _smooth(s / 0.25)
-        t_add = _teeth_add(s, w, teeth)
-        hw += t_add
-        k = _smooth(s / 0.25)                   # 基部は縦方向、外側は軸に垂直にずらす
+        hw += _teeth_add(s, w, teeth)
+        lx, ly, a = center(s)
+        nx, ny = -math.cos(a), math.sin(a)      # 中心線に垂直 (葉先側)
+        k = _smooth(s / 0.25)                   # 基部は縦方向、外側は中心線に垂直にずらす
         ox = side * hw * nx * k
         oy = side * hw * (ny * k + inv * (1.0 - k))
-        cx = origin_x + ax_x * s * lk           # 中心線
-        cy = origin_y + ax_y * s * lk + curve * s * s
-        cx -= curve * 0.35 * s * s * s           # 先が葉先側へ反り返る
+        cx = origin_x + lx
+        cy = origin_y + ly
         tz = tilt * s ** 1.5
         a_x = cx - origin_x * (1.0 - _smooth(s / 0.12))  # 起点: 基部では中肋へ寄せる
         return (cx + ox, cy + oy, a_x, cy, tz, tz)
@@ -227,7 +245,7 @@ def _half_outline(L, W, lobes, depth, slant, teeth, petiole, stipules, rng, deta
         t_lo = _make_teeth(rng, n_lo, 0.35, 0.78, amp * 0.8, 0.18)
         _lobe_points(out, rach, yk, th, lk, w, base_hw, t_lo, t_hi, ns, yk,
                      rng.uniform(-tilt_amp, tilt_amp) * lk,
-                     lobe_curve * lk * rng.uniform(0.4, 1.6),
+                     (0.2 + lobe_curve * 1.3) * rng.uniform(0.6, 1.3),
                      _make_wobble(rng, 0.10), _make_wobble(rng, 0.12),
                      rng.uniform(0.0, 0.22))
 
@@ -354,7 +372,8 @@ def leaf_geometry(length, width_ratio, lobes, depth, slant, teeth, petiole,
             rng.uniform(0, TAU))]
     edge_f = rng.uniform(14.0, 22.0)
     edge_ph = rng.uniform(0, TAU)
-    warp = (rng.uniform(-0.06, 0.06), rng.uniform(1.0, 2.5), rng.uniform(0, TAU))
+    warp = (rng.uniform(-0.05, 0.05), rng.uniform(1.0, 2.5), rng.uniform(0, TAU),
+            rng.uniform(-0.07, 0.07))            # 中肋のゆるい弧
 
     verts, uvs, faces = [], [], []
     tab, ds = _bend_table(L, bend)
@@ -372,6 +391,7 @@ def leaf_geometry(length, width_ratio, lobes, depth, slant, teeth, petiole,
             z += wrinkle * L * 0.016 * nx ** 3 * math.sin(edge_f * v + edge_ph)  # 縁の波打ち
         # 葉身全体のゆるい左右の歪み
         x += warp[0] * L * math.sin(math.pi * warp[1] * t + warp[2]) * t
+        x += warp[3] * L * t * t
         if sweep:                                # 中肋が左右どちらかへ流れる
             x += sweep * L * t * t
         if twist:                                # 先へ行くほどねじれる
@@ -541,12 +561,13 @@ def sample_path(pts, s):
 
 
 def grow_path(start, direction, length, nseg, rng, rise=0.0, droop=0.0, wander=0.2,
-              heading=None):
+              heading=None, upright=0.0):
     """少しずつ向きを変えながら伸びる軸 (タートル). 直線にならない茎・枝を作る.
 
     rise:   上へ起き上がる曲がり (rad, 全長で合計, 基部ほど強い). 負なら外へ倒れる
     droop:  先端がうなだれる曲がり (rad, 全長で合計, 先端ほど強い)
     wander: 前後左右のゆらぎ (rad, 曲率の振幅)
+    upright: 重力に逆らってまっすぐ立とうとする強さ (傾きを毎節この割合で戻す. 先端付近は除く)
     """
     d = direction.normalized()
     if heading is None or heading.length < 1e-6:
@@ -566,8 +587,9 @@ def grow_path(start, direction, length, nseg, rng, rise=0.0, droop=0.0, wander=0
         if ax.length < 1e-3:
             ax = heading.cross(WORLD_Z)
         ax.normalize()
-        up = (rise * 2.0 * (1.0 - u) - droop * 3.0 * u * u) / nseg
         to_z = math.acos(max(-1.0, min(1.0, d.z)))
+        up = (rise * 2.0 * (1.0 - u) - droop * 3.0 * u * u) / nseg
+        up += upright * to_z * 4.0 / nseg * (1.0 - _smooth((u - 0.6) / 0.35))
         up = min(up, to_z * 0.8)                    # 真上を越えて反り返らない
         # ゆらぎ: ゆっくりした大きな曲がり + 節ごとの細かな折れ
         w_pitch = wander * (math.sin(u * fr[0] * math.pi + ph[0])
@@ -640,7 +662,7 @@ def build_yomogi(p):
         if base.length > 1e-6:  # 外側の茎は外へ傾く
             lean_a = math.atan2(base.y, base.x) + srng.uniform(-0.6, 0.6)
         lean_dir = Vector((math.cos(lean_a), math.sin(lean_a), 0.0))
-        lean = p.lean * srng.uniform(0.4, 1.2)
+        lean = p.lean * srng.uniform(0.4, 1.0) * (0.4 if si == 0 else 1.0)
 
         # 基部はやや斜めに立ち上がり、ゆらぎながら伸び、花穂の重みで先端がうなだれる
         segs = max(12, int(36 * detail))
@@ -648,7 +670,7 @@ def build_yomogi(p):
         pts = grow_path(base, init_dir, height * 1.05, segs, srng,
                         rise=lean * 0.5,
                         droop=p.nod * srng.uniform(0.6, 1.25),
-                        wander=0.32 * curvy, heading=lean_dir)
+                        wander=0.2 * curvy, heading=lean_dir, upright=0.5)
         r0 = p.stem_radius * (0.55 + 0.45 * height / max(p.height, 1e-6))
         radii = [r0 * (1.0 - 0.72 * (i / segs) ** 0.9) for i in range(segs + 1)]
         hs = [i / segs for i in range(segs + 1)]
@@ -1109,7 +1131,7 @@ class MESH_OT_yomogi_add(bpy.types.Operator):
 
     seed: IntProperty(name="シード", default=1, min=0)
     curviness: FloatProperty(name="曲がり・ゆらぎ", default=1.0, min=0.0, max=3.0)
-    nod: FloatProperty(name="穂のうなだれ", default=0.7, min=0.0, max=2.5,
+    nod: FloatProperty(name="穂のうなだれ", default=0.35, min=0.0, max=2.5,
                        subtype='ANGLE')
 
     # 株
@@ -1119,7 +1141,7 @@ class MESH_OT_yomogi_add(bpy.types.Operator):
     height: FloatProperty(name="草丈", default=0.65, min=0.05, max=3.0,
                           unit='LENGTH', subtype='DISTANCE')
     height_var: FloatProperty(name="草丈のばらつき", default=0.25, min=0.0, max=0.9)
-    lean: FloatProperty(name="傾き", default=0.22, min=0.0, max=1.0)
+    lean: FloatProperty(name="傾き", default=0.15, min=0.0, max=1.0)
     stem_radius: FloatProperty(name="茎の太さ", default=0.004, min=0.0005, max=0.05,
                                unit='LENGTH', subtype='DISTANCE')
     stem_sides: IntProperty(name="茎の分割数", default=8, min=3, max=16)
