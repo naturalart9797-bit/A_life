@@ -13,7 +13,7 @@
 bl_info = {
     "name": "Okera Generator (オケラ生成)",
     "author": "Claude",
-    "version": (3, 12, 1),
+    "version": (3, 13, 0),
     "blender": (3, 4, 0),
     "location": "View3D > Add > Mesh > オケラ / サイドバー(N) > オケラ",
     "description": "キク科の多年草オケラ (Atractylodes japonica) を手続き的に生成します",
@@ -34,7 +34,7 @@ GOLDEN = math.radians(137.507764)
 # 部位の番号（構築中は face.material_index に入れ、最後に 0=緑 / 1=花 にまとめる）
 (MAT_STEM, MAT_LEAF, MAT_BRACT, MAT_INVOL,
  MAT_MAGENTA, MAT_WHITE, MAT_PINK, MAT_STYLE_TIP) = range(8)
-MAT_VERSION = 10
+MAT_VERSION = 11
 
 
 # ---------------------------------------------------------------------------
@@ -927,14 +927,10 @@ def _ramp_material(name, axis, stops, rough, sss=0.0, noise=0.0, viewport=None):
 
 def _leaf_material(name):
     """
-    葉のマテリアル。色は均一にせず、次を重ねる（カラーアトリビュートは使わない）。
-      - UV.x（基部→先端）のカラーランプ: 基部は黄緑、先へ濃い緑
-      - 中肋: UV.y=0.5 付近を淡い黄緑の筋に
-      - 大きなノイズ（オブジェクト座標）: 葉ごと・場所ごとに色相・彩度・明るさがずれる
-      - 細かいノイズ: 葉面のまだら
-      - 下のほうの葉ほど、ところどころ黄ばむ（オブジェクト座標の高さ）
-      - ところどころ先端が褐色に枯れる
-      - 裏面は白っぽく淡い緑（Backfacing）
+    葉のマテリアル（ノード 10 個）。カラーアトリビュートは使わない。
+      UV.x → カラーランプ: 基部は黄緑 → 濃い緑
+      UV.y → カラーランプ: V=0.5（中肋。UV は各裂片の曲がった中肋が基準）だけ明るい筋
+      ノイズ（オブジェクト座標）→ カラーランプ → ソフトライト: 葉ごと・場所ごとの濃淡と黄ばみ
     """
     m = bpy.data.materials.get(name)
     if m is None:
@@ -945,163 +941,61 @@ def _leaf_material(name):
     nt = m.node_tree
     nt.nodes.clear()
     N, L = nt.nodes, nt.links
-    x0 = [-1600]
 
-    def node(kind, x, y, **vals):
-        n = N.new(kind)
-        n.location = (x, y)
-        for k, v in vals.items():
-            n.inputs[k].default_value = v
-        return n
+    def ramp(x, y, stops):
+        r = N.new("ShaderNodeValToRGB")
+        r.location = (x, y)
+        els = r.color_ramp.elements
+        els[0].position, els[0].color = stops[0][0], tuple(stops[0][1]) + (1.0,)
+        els[1].position, els[1].color = stops[-1][0], tuple(stops[-1][1]) + (1.0,)
+        for pos, col in stops[1:-1]:
+            els.new(pos).color = tuple(col) + (1.0,)
+        return r
 
-    def maprange(src, a, b, c, d, x, y):
-        n = node("ShaderNodeMapRange", x, y)
-        n.clamp = True
-        L.new(src, n.inputs[0])
-        for i, v in zip((1, 2, 3, 4), (a, b, c, d)):
-            n.inputs[i].default_value = v
-        return n.outputs[0]
-
-    def mix(fac, a, b, x, y):
+    def mix(x, y, blend, fac, a, b):
         n = N.new("ShaderNodeMix")
         n.location = (x, y)
         n.data_type = "RGBA"
+        n.blend_type = blend
         if isinstance(fac, float):
             n.inputs[0].default_value = fac
         else:
             L.new(fac, n.inputs[0])
-        for idx, v in ((6, a), (7, b)):
-            if isinstance(v, tuple):
-                n.inputs[idx].default_value = v + (1.0,)
-            else:
-                L.new(v, n.inputs[idx])
+        L.new(a, n.inputs[6])
+        L.new(b, n.inputs[7])
         return n.outputs[2]
 
-    def mul(a, b, x, y):
-        n = node("ShaderNodeMath", x, y)
-        n.operation = "MULTIPLY"
-        L.new(a, n.inputs[0])
-        L.new(b, n.inputs[1])
-        return n.outputs[0]
+    tc = N.new("ShaderNodeTexCoord"); tc.location = (-1100, 0)
+    sep = N.new("ShaderNodeSeparateXYZ"); sep.location = (-900, 100)
+    L.new(tc.outputs["UV"], sep.inputs[0])
 
-    def noise(scale, detail, x, y, rough=0.5):
-        n = node("ShaderNodeTexNoise", x, y)
-        n.inputs["Scale"].default_value = scale
-        n.inputs["Detail"].default_value = detail
-        n.inputs["Roughness"].default_value = rough
-        L.new(tc.outputs["Object"], n.inputs["Vector"])
-        return n.outputs[0]
+    base = ramp(-700, 300, ((0.0, (0.17, 0.25, 0.05)), (0.15, (0.065, 0.16, 0.025)),
+                            (0.7, (0.045, 0.125, 0.02)), (1.0, (0.06, 0.13, 0.025))))
+    L.new(sep.outputs[0], base.inputs[0])
+    g = 0.45
+    rib = ramp(-700, 50, ((0.491, (0, 0, 0)), (0.4975, (g, g, g)), (0.5025, (g, g, g)), (0.509, (0, 0, 0))))
+    L.new(sep.outputs[1], rib.inputs[0])
+    n = N.new("ShaderNodeMix"); n.location = (-400, 200); n.data_type = "RGBA"
+    L.new(rib.outputs["Color"], n.inputs[0])
+    L.new(base.outputs["Color"], n.inputs[6])
+    n.inputs[7].default_value = (0.18, 0.28, 0.07, 1.0)
+    col = n.outputs[2]
 
-    tc = node("ShaderNodeTexCoord", -1800, 0)
-    uv = node("ShaderNodeSeparateXYZ", -1600, 200)
-    L.new(tc.outputs["UV"], uv.inputs[0])
-    obj = node("ShaderNodeSeparateXYZ", -1600, -600)
-    L.new(tc.outputs["Object"], obj.inputs[0])
+    nz = N.new("ShaderNodeTexNoise"); nz.location = (-900, -250)
+    nz.inputs["Scale"].default_value = 9.0
+    nz.inputs["Detail"].default_value = 6.0
+    nz.inputs["Roughness"].default_value = 0.6
+    L.new(tc.outputs["Object"], nz.inputs["Vector"])
+    tint = ramp(-700, -250, ((0.3, (0.25, 0.30, 0.25)), (0.5, (0.5, 0.5, 0.5)), (0.7, (0.80, 0.78, 0.45))))
+    L.new(nz.outputs[0], tint.inputs[0])
+    col = mix(-200, 100, "SOFT_LIGHT", 0.8, col, tint.outputs["Color"])
 
-    # 基部→先端のランプ
-    ramp = node("ShaderNodeValToRGB", -1350, 300)
-    L.new(uv.outputs[0], ramp.inputs[0])
-    els = ramp.color_ramp.elements
-    stops = ((0.0, (0.17, 0.25, 0.05)), (0.15, (0.065, 0.16, 0.025)), (0.7, (0.045, 0.125, 0.02)),
-             (1.0, (0.06, 0.13, 0.025)))
-    els[0].position, els[0].color = stops[0][0], stops[0][1] + (1.0,)
-    els[1].position, els[1].color = stops[-1][0], stops[-1][1] + (1.0,)
-    for pos, col in stops[1:-1]:
-        els.new(pos).color = col + (1.0,)
-    col = ramp.outputs["Color"]
-
-    # 葉脈。UV は中肋基準（U=中肋に沿った距離、V-0.5=中肋からの横の距離）なので形とずれない
-    sub = node("ShaderNodeMath", -1500, 0)
-    sub.operation = "SUBTRACT"
-    L.new(uv.outputs[1], sub.inputs[0])
-    sub.inputs[1].default_value = 0.5
-    lat = node("ShaderNodeMath", -1400, 0)
-    lat.operation = "ABSOLUTE"
-    L.new(sub.outputs[0], lat.inputs[0])
-    lat = lat.outputs[0]
-    # 中肋: 基部は太く、先へ細く消える
-    wid = maprange(uv.outputs[0], 0.0, 0.9, 0.014, 0.002, -1350, 150)
-    rdiv = node("ShaderNodeMath", -1200, 100)
-    rdiv.operation = "DIVIDE"
-    L.new(lat, rdiv.inputs[0])
-    L.new(wid, rdiv.inputs[1])
-    rib = maprange(rdiv.outputs[0], 0.4, 1.0, 0.6, 0.0, -1050, 100)
-    ribfade = maprange(uv.outputs[0], 0.6, 0.95, 1.0, 0.0, -1050, -50)
-    rib = mul(rib, ribfade, -900, 50)
-    # 側脈: 中肋から先端側へ斜めに出てゆるく弧を描く（羽状脈）。ノイズで間隔を不揃いに
-    lp_ = node("ShaderNodeMath", -1350, -100)
-    lp_.operation = "POWER"
-    L.new(lat, lp_.inputs[0])
-    lp_.inputs[1].default_value = 0.8
-    ph = node("ShaderNodeMath", -1200, -100)
-    ph.operation = "MULTIPLY_ADD"
-    L.new(lp_.outputs[0], ph.inputs[0])
-    ph.inputs[1].default_value = -0.75
-    L.new(uv.outputs[0], ph.inputs[2])
-    jit = noise(30.0, 2.0, -1350, -250)
-    ph2 = node("ShaderNodeMath", -1050, -150)
-    ph2.operation = "MULTIPLY_ADD"
-    L.new(jit, ph2.inputs[0])
-    ph2.inputs[1].default_value = 0.05
-    L.new(ph.outputs[0], ph2.inputs[2])
-    fr = node("ShaderNodeMath", -900, -150)
-    fr.operation = "PINGPONG"          # 0..0.5..0 の三角波 → 0 付近が脈
-    sc = node("ShaderNodeMath", -950, -250)
-    sc.operation = "MULTIPLY"
-    L.new(ph2.outputs[0], sc.inputs[0])
-    sc.inputs[1].default_value = 9.0
-    L.new(sc.outputs[0], fr.inputs[0])
-    fr.inputs[1].default_value = 0.5
-    sec = maprange(fr.outputs[0], 0.02, 0.06, 0.28, 0.0, -800, -150)
-    secfade = maprange(uv.outputs[0], 0.08, 0.2, 0.0, 1.0, -800, -300)
-    sec = mul(sec, secfade, -650, -200)
-    sec = mul(sec, maprange(uv.outputs[0], 0.7, 0.92, 1.0, 0.0, -800, -400), -600, -300)
-    sec = mul(sec, maprange(lat, 0.006, 0.012, 0.0, 1.0, -800, -500), -550, -400)
-    vmax = node("ShaderNodeMath", -500, -100)
-    vmax.operation = "MAXIMUM"
-    L.new(rib, vmax.inputs[0])
-    L.new(sec, vmax.inputs[1])
-    col = mix(vmax.outputs[0], col, (0.17, 0.27, 0.07), -400, 200)
-
-    # 大きなノイズ: 葉ごとの色相・彩度・明るさのずれ
-    big = noise(9.0, 2.0, -1350, -350)
-    hsv = node("ShaderNodeHueSaturation", -700, 200)
-    L.new(col, hsv.inputs["Color"])
-    L.new(maprange(big, 0.3, 0.7, 0.475, 0.53, -1050, -300), hsv.inputs["Hue"])
-    L.new(maprange(big, 0.3, 0.7, 1.2, 0.8, -1050, -450), hsv.inputs["Saturation"])
-    fine = noise(90.0, 4.0, -1350, -750, 0.6)
-    val = node("ShaderNodeMath", -900, -500)
-    val.operation = "MULTIPLY"
-    L.new(maprange(big, 0.25, 0.75, 0.75, 1.25, -1050, -600), val.inputs[0])
-    L.new(maprange(fine, 0.3, 0.7, 0.85, 1.12, -1050, -750), val.inputs[1])
-    L.new(val.outputs[0], hsv.inputs["Value"])
-    col = hsv.outputs["Color"]
-
-    # 下葉の黄ばみ（高さが低いほど、ノイズでまだらに）
-    blot = noise(25.0, 3.0, -1350, -1000)
-    low = maprange(obj.outputs[2], 0.03, 0.22, 1.0, 0.0, -1050, -900)
-    yfac = mul(low, maprange(blot, 0.45, 0.65, 0.0, 0.75, -1050, -1050), -900, -950)
-    col = mix(yfac, col, (0.30, 0.27, 0.05), -550, 100)
-
-    # 先端の枯れ（一部の葉だけ）
-    tip = maprange(uv.outputs[0], 0.8, 1.0, 0.0, 1.0, -1050, -1200)
-    tfac = mul(tip, maprange(big, 0.55, 0.68, 0.0, 0.8, -1050, -1350), -900, -1250)
-    col = mix(tfac, col, (0.16, 0.10, 0.035), -400, 0)
-
-    # 裏面は淡く白っぽい
-    geo = node("ShaderNodeNewGeometry", -700, -300)
-    back = node("ShaderNodeMath", -550, -300)
-    back.operation = "MULTIPLY"
-    L.new(geo.outputs["Backfacing"], back.inputs[0])
-    back.inputs[1].default_value = 0.55
-    col = mix(back.outputs[0], col, (0.20, 0.27, 0.13), -250, 0)
-
-    bsdf = node("ShaderNodeBsdfPrincipled", 0, 0)
+    bsdf = N.new("ShaderNodeBsdfPrincipled"); bsdf.location = (0, 0)
     L.new(col, bsdf.inputs["Base Color"])
-    L.new(maprange(fine, 0.3, 0.7, 0.4, 0.6, -250, -400), bsdf.inputs["Roughness"])
+    bsdf.inputs["Roughness"].default_value = 0.5
     _set_input(bsdf, ("Subsurface Weight", "Subsurface"), 0.08)
     _set_input(bsdf, ("Subsurface Radius",), (0.002, 0.004, 0.001))
-    out = node("ShaderNodeOutputMaterial", 300, 0)
+    out = N.new("ShaderNodeOutputMaterial"); out.location = (300, 0)
     L.new(bsdf.outputs[0], out.inputs["Surface"])
     m.diffuse_color = (0.06, 0.15, 0.03, 1.0)
     m.roughness = 0.5
@@ -1113,12 +1007,12 @@ def make_materials(flower_color):
     stem = _ramp_material(   # 茎: UV.y（基部→先）赤褐色 → 緑
         "Okera_Stem", 1,
         ((0.0, (0.20, 0.09, 0.06)), (0.10, (0.12, 0.15, 0.05)), (0.30, (0.09, 0.17, 0.04)),
-         (1.0, (0.11, 0.20, 0.05))), rough=0.55, noise=0.1)
+         (1.0, (0.11, 0.20, 0.05))), rough=0.55)
     leaf = _leaf_material("Okera_Leaf")
     bract = _ramp_material(  # 苞葉・総苞: 基部は淡緑、先端の刺は紫褐色
         "Okera_Bract", 0,
         ((0.0, (0.22, 0.30, 0.09)), (0.35, (0.08, 0.20, 0.04)), (0.75, (0.07, 0.17, 0.035)),
-         (1.0, (0.25, 0.10, 0.10))), rough=0.45, sss=0.05, noise=0.15)
+         (1.0, (0.25, 0.10, 0.10))), rough=0.45, sss=0.05)
     flower = _ramp_material(  # 花: UV.y で花筒→裂片→花柱→先端
         "Okera_Flower_" + flower_color.title(), 1, FLOWER_RAMPS[flower_color],
         rough=0.5, sss=0.25)
