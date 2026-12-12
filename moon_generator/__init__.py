@@ -13,6 +13,9 @@ from bpy.props import FloatProperty, IntProperty
 
 GROUP_NAME = "Moon Surface"
 LAYER_NAME = "Moon Crater Layer"
+LAYER_INPUTS = ["Vector", "Scale", "Size", "Density", "Depth", "Seed", "Fresh Fraction"]
+LAYER_OUTPUTS = ["Height", "Fresh"]
+SURFACE_OUTPUTS = ["Color", "Height", "Mare", "Emission", "Emission Strength"]
 
 
 # ============================================================================
@@ -33,6 +36,22 @@ def add_socket(ng, name, in_out, kind, default=None, lo=None, hi=None):
     if hi is not None and hasattr(s, "max_value"):
         s.max_value = hi
     return s
+
+
+def socket_names(ng, in_out):
+    if hasattr(ng, "interface"):
+        return {it.name for it in ng.interface.items_tree
+                if getattr(it, "item_type", "") == 'SOCKET' and it.in_out == in_out}
+    return {sk.name for sk in (ng.inputs if in_out == 'INPUT' else ng.outputs)}
+
+
+def reusable_group(name, inputs, outputs):
+    """Return an existing group only if it has every socket this version needs
+    (files made with an older add-on version keep their old group untouched)."""
+    ng = bpy.data.node_groups.get(name)
+    if ng and set(inputs) <= socket_names(ng, 'INPUT') and set(outputs) <= socket_names(ng, 'OUTPUT'):
+        return ng
+    return None
 
 
 class Builder:
@@ -121,7 +140,7 @@ class Builder:
 # ============================================================================
 
 def build_layer_group():
-    ng = bpy.data.node_groups.get(LAYER_NAME)
+    ng = reusable_group(LAYER_NAME, LAYER_INPUTS, LAYER_OUTPUTS)
     if ng:
         return ng
     ng = bpy.data.node_groups.new(LAYER_NAME, "ShaderNodeTree")
@@ -213,7 +232,7 @@ LAYER_MULTS = [1.0, 2.2, 4.8, 10.5, 23.0]   # crater octaves
 
 
 def build_surface_group():
-    ng = bpy.data.node_groups.get(GROUP_NAME)
+    ng = reusable_group(GROUP_NAME, [p[0] for p in PARAMS], SURFACE_OUTPUTS)
     if ng:
         return ng
     layer = build_layer_group()
@@ -349,7 +368,8 @@ def build_surface_group():
 def build_material():
     group = build_surface_group()
     mat = bpy.data.materials.new("Moon")
-    mat.use_nodes = True
+    if not getattr(mat, "node_tree", None) or not mat.use_nodes:
+        mat.use_nodes = True        # no-op / deprecated on Blender 5.x
     N, L = mat.node_tree.nodes, mat.node_tree.links
     N.clear()
     g = N.new("ShaderNodeGroup"); g.node_tree = group; g.location = (-300, 0)

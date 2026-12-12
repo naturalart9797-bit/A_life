@@ -5,7 +5,7 @@ Creates only the moon object (no lights / camera / world).
 
 ## Install
 Edit > Preferences > Add-ons > Install... > `moon_generator.zip` > enable "Moon Generator".
-(Blender 3.6 / 4.x)
+(Blender 3.6 - 5.x)
 
 ## Use
 - `Shift+A` > Mesh > **Moon**
