@@ -1,335 +1,419 @@
 bl_info = {
     "name": "Moon Generator",
     "author": "A_life",
-    "version": (3, 0, 0),
+    "version": (4, 0, 0),
     "blender": (3, 6, 0),
     "location": "View3D > Add > Mesh > Moon  /  Sidebar (N) > Moon",
-    "description": "Simple realistic moon: large craters and softly graded maria",
+    "description": "Fully procedural, adjustable moon (node-based craters, maria, rays)",
     "category": "Add Mesh",
 }
 
-import math
-import os
-import tempfile
-
 import bpy
-import bmesh
-import numpy as np
-from bpy.props import EnumProperty, FloatProperty, IntProperty
+from bpy.props import FloatProperty, IntProperty
+
+GROUP_NAME = "Moon Surface"
+LAYER_NAME = "Moon Crater Layer"
 
 
-TAU = 2.0 * math.pi
-NEAR_SIDE = np.array([0.0, -1.0, 0.0])   # maria face the Front view (Numpad 1)
+# ============================================================================
+# Small node-building helpers
+# ============================================================================
 
-
-# ----------------------------------------------------------------------------
-# Noise / helpers
-# ----------------------------------------------------------------------------
-
-class Noise3D:
-    """Vectorised 3D value-noise fbm (seamless on the sphere)."""
-
-    def __init__(self, rng):
-        self.perm = rng.permutation(256).astype(np.int64)
-        self.vals = rng.uniform(-1.0, 1.0, 256).astype(np.float32)
-        self.rots = [np.linalg.qr(rng.normal(size=(3, 3)))[0].astype(np.float32)
-                     for _ in range(8)]
-
-    def _value(self, p):
-        pi = np.floor(p)
-        f = p - pi
-        pi = pi.astype(np.int64)
-        w = f * f * (3.0 - 2.0 * f)
-        perm, vals = self.perm, self.vals
-        x0, y0, z0 = pi[:, 0] & 255, pi[:, 1] & 255, pi[:, 2] & 255
-        x1, y1, z1 = (x0 + 1) & 255, (y0 + 1) & 255, (z0 + 1) & 255
-
-        def h(x, y, z):
-            return vals[(perm[(perm[x] + y) & 255] + z) & 255]
-
-        wx, wy, wz = w[:, 0], w[:, 1], w[:, 2]
-        c00 = h(x0, y0, z0) + wx * (h(x1, y0, z0) - h(x0, y0, z0))
-        c10 = h(x0, y1, z0) + wx * (h(x1, y1, z0) - h(x0, y1, z0))
-        c01 = h(x0, y0, z1) + wx * (h(x1, y0, z1) - h(x0, y0, z1))
-        c11 = h(x0, y1, z1) + wx * (h(x1, y1, z1) - h(x0, y1, z1))
-        c0 = c00 + wy * (c10 - c00)
-        c1 = c01 + wy * (c11 - c01)
-        return c0 + wz * (c1 - c0)
-
-    def fbm(self, pts, scale, octaves=4):
-        acc = np.zeros(len(pts), dtype=np.float32)
-        amp, freq, norm = 1.0, scale, 0.0
-        for o in range(octaves):
-            acc += amp * self._value((pts @ self.rots[o]) * freq + 17.0 * o)
-            norm += amp
-            amp *= 0.5
-            freq *= 2.0
-        return acc / norm
-
-
-def smoothstep(e0, e1, x):
-    t = np.clip((x - e0) / (e1 - e0), 0.0, 1.0)
-    return t * t * (3.0 - 2.0 * t)
-
-
-def sphere_grid(H, W):
-    lat = (math.pi / 2) - (np.arange(H, dtype=np.float32) + 0.5) * (math.pi / H)
-    lon = -math.pi + (np.arange(W, dtype=np.float32) + 0.5) * (TAU / W)
-    clat = np.cos(lat)[:, None]
-    P = np.empty((H, W, 3), dtype=np.float32)
-    P[..., 0] = clat * np.cos(lon)[None, :]
-    P[..., 1] = clat * np.sin(lon)[None, :]
-    P[..., 2] = np.sin(lat)[:, None]
-    return P
-
-
-def sample_bilinear(grid, lat, lon):
-    H, W = grid.shape[:2]
-    y = np.clip((math.pi / 2 - lat) / math.pi * H - 0.5, 0, H - 1.0001)
-    x = (lon + math.pi) / TAU * W - 0.5
-    y0 = np.floor(y).astype(np.int64)
-    fy = y - y0
-    x0f = np.floor(x)
-    fx = x - x0f
-    x0 = x0f.astype(np.int64) % W
-    x1 = (x0 + 1) % W
-    a = grid[y0, x0] * (1 - fx) + grid[y0, x1] * fx
-    b = grid[y0 + 1, x0] * (1 - fx) + grid[y0 + 1, x1] * fx
-    return a * (1 - fy) + b * fy
-
-
-def box_blur(img, r):
-    """Separable box blur: wraps horizontally, clamps vertically."""
-    if r < 1:
-        return img
-    k = 2 * r + 1
-    pad = np.concatenate([img[:, -r:], img, img[:, :r]], axis=1)
-    c = np.cumsum(pad, axis=1, dtype=np.float64)
-    c = np.concatenate([np.zeros((c.shape[0], 1)), c], axis=1)
-    out = (c[:, k:] - c[:, :-k]) / k
-    pad = np.concatenate([np.repeat(out[:1], r, 0), out, np.repeat(out[-1:], r, 0)], axis=0)
-    c = np.cumsum(pad, axis=0)
-    c = np.concatenate([np.zeros((1, c.shape[1])), c], axis=0)
-    return ((c[k:] - c[:-k]) / k).astype(np.float32)
-
-
-# ----------------------------------------------------------------------------
-# Surface
-# ----------------------------------------------------------------------------
-
-def generate_surface(H, W, p):
-    rng = np.random.default_rng(p["seed"])
-    noise = Noise3D(rng)
-    P = sphere_grid(H, W)
-    flat = P.reshape(-1, 3)
-    near = (flat @ NEAR_SIDE.astype(np.float32)).reshape(H, W)
-
-    # maria: large, low-frequency, softly graded
-    m = noise.fbm(flat, 1.8, 4).reshape(H, W) + 0.3 * near
-    thr = 0.48 - 0.4 * p["maria_amount"]
-    mare = smoothstep(thr - 0.08, thr + 0.12, m)
-    mare = box_blur(mare, max(1, W // 120))
-
-    height = 0.0008 * noise.fbm(flat, 2.5, 4).reshape(H, W)
-    height -= 0.0020 * mare
-
-    # craters: a moderate number of clearly visible ones
-    n = int(p["crater_count"])
-    if n > 0:
-        u = rng.random(n)
-        smin, smax, k = 0.012, p["crater_max"], 2.0
-        a, b = smin ** (1 - k), smax ** (1 - k)
-        sizes = np.sort((a + u * (b - a)) ** (1.0 / (1 - k)))[::-1]  # big first
-        dirs = rng.normal(size=(n, 3))
-        dirs /= np.linalg.norm(dirs, axis=1)[:, None]
-        for c, s in zip(dirs.astype(np.float32), sizes):
-            add_crater(height, P, c, s)
-
-    # albedo: smooth gradients only
-    v = noise.fbm(flat, 3.0, 4).reshape(H, W)
-    high = np.array([0.17, 0.165, 0.155], dtype=np.float32)
-    dark = np.array([0.060, 0.058, 0.056], dtype=np.float32)
-    mm = mare[..., None]
-    col = high * (1 - mm) + dark * mm
-    col = col * (1.0 + 0.12 * v)[..., None]
-    col = np.clip(col * p["brightness"], 0.0, 1.0)
-    return height, col
-
-
-def add_crater(height, P, c, s):
-    H, W = height.shape
-    reach = s * 2.2
-    latc = math.asin(float(np.clip(c[2], -1, 1)))
-    lonc = math.atan2(float(c[1]), float(c[0]))
-    i0 = max(int((math.pi / 2 - latc - reach) / math.pi * H) - 1, 0)
-    i1 = min(int((math.pi / 2 - latc + reach) / math.pi * H) + 2, H)
-    edge = abs(latc) + reach
-    if edge >= math.pi / 2 - 1e-3 or reach / math.cos(edge) >= math.pi:
-        cols = np.arange(W)
+def add_socket(ng, name, in_out, kind, default=None, lo=None, hi=None):
+    """Works on Blender 3.6 (ng.inputs) and 4.x (ng.interface)."""
+    stype = {"F": "NodeSocketFloat", "C": "NodeSocketColor", "V": "NodeSocketVector"}[kind]
+    if hasattr(ng, "interface"):
+        s = ng.interface.new_socket(name, in_out=in_out, socket_type=stype)
     else:
-        dl = reach / math.cos(edge)
-        j0 = int((lonc - dl + math.pi) / TAU * W) - 1
-        j1 = int((lonc + dl + math.pi) / TAU * W) + 2
-        cols = np.arange(j0, j1) % W
-    rows = slice(i0, i1)
-
-    Pw = P[rows][:, cols]
-    r = np.arccos(np.clip(Pw @ c, -1.0, 1.0)) / s
-
-    depth = 0.25 * s if s < 0.03 else 0.25 * 0.03 * (s / 0.03) ** 0.4
-    rim = 0.2 * depth
-    h = np.where(r < 1.0,
-                 np.maximum((rim + depth) * r * r - depth, -0.8 * depth),   # bowl, flat floor
-                 rim * (1.0 - smoothstep(1.0, 2.2, r)) ** 2)                # rim falloff
-    if s > 0.05:                                                            # central peak
-        h += np.where(r < 1.0, 0.35 * depth * np.exp(-(r / 0.15) ** 2), 0.0)
-    erase = 1.0 - smoothstep(0.85, 1.05, r)
-    cur = height[rows][:, cols]
-    height[rows, cols] = cur * (1.0 - 0.9 * erase) + h
+        s = (ng.inputs if in_out == 'INPUT' else ng.outputs).new(stype, name)
+    if default is not None and hasattr(s, "default_value"):
+        s.default_value = default
+    if lo is not None and hasattr(s, "min_value"):
+        s.min_value = lo
+    if hi is not None and hasattr(s, "max_value"):
+        s.max_value = hi
+    return s
 
 
-# ----------------------------------------------------------------------------
-# Blender data
-# ----------------------------------------------------------------------------
+class Builder:
+    def __init__(self, tree):
+        self.t = tree
+        self.N = tree.nodes
+        self.L = tree.links
+        self.x = 0
+        self.y = 0
 
-def make_albedo_image(name, col):
-    H, W = col.shape[:2]
-    srgb = np.where(col <= 0.0031308, col * 12.92, 1.055 * np.power(col, 1 / 2.4) - 0.055)
-    img = bpy.data.images.new(name, width=W, height=H, alpha=False)
-    px = np.ones((H, W, 4), dtype=np.float32)
-    px[..., :3] = srgb[::-1]                       # Blender rows go bottom -> top
-    img.pixels.foreach_set(px.ravel())
-    img.update()
-    path = os.path.join(tempfile.gettempdir(), "moongen_%s_%d.png" % (img.name, os.getpid()))
-    try:
-        img.filepath_raw = path
-        img.file_format = 'PNG'
-        img.save()
-        img.pack()                                 # keep it inside the .blend
-        img.filepath_raw = "//" + img.name + ".png"
-    except Exception as e:
-        print("Moon Generator: could not pack image", e)
-    finally:
-        try:
-            os.remove(path)
-        except OSError:
-            pass
-    return img
+    def node(self, kind, **props):
+        n = self.N.new(kind)
+        n.location = (self.x, self.y)
+        self.y -= 160
+        if self.y < -1600:
+            self.y = 0
+            self.x += 220
+        for k, v in props.items():
+            setattr(n, k, v)
+        return n
+
+    def link(self, out, inp):
+        self.L.new(out, inp)
+
+    def _set(self, sock, v):
+        if isinstance(v, (int, float)):
+            sock.default_value = v
+        else:
+            self.link(v, sock)
+
+    def math(self, op, a, b=0.0, c=None, clamp=False):
+        n = self.node("ShaderNodeMath", operation=op, use_clamp=clamp)
+        self._set(n.inputs[0], a)
+        self._set(n.inputs[1], b)
+        if c is not None:
+            self._set(n.inputs[2], c)
+        return n.outputs[0]
+
+    def vmath(self, op, a, b=None, scale=None):
+        n = self.node("ShaderNodeVectorMath", operation=op)
+        self._set(n.inputs[0], a)
+        if b is not None:
+            if isinstance(b, (tuple, list)):
+                n.inputs[1].default_value = b
+            else:
+                self.link(b, n.inputs[1])
+        if scale is not None:
+            self._set(n.inputs["Scale"], scale)
+        out = "Value" if op in ('DOT_PRODUCT', 'LENGTH', 'DISTANCE') else "Vector"
+        return n.outputs[out]
+
+    def mix_col(self, fac, a, b):
+        n = self.node("ShaderNodeMix", data_type='RGBA')
+        self._set(n.inputs[0], fac)
+        for idx, v in ((6, a), (7, b)):
+            if isinstance(v, tuple):
+                n.inputs[idx].default_value = v
+            else:
+                self.link(v, n.inputs[idx])
+        return n.outputs[2]
+
+    def smooth(self, e0, e1, x):
+        n = self.node("ShaderNodeMapRange", interpolation_type='SMOOTHSTEP')
+        self._set(n.inputs["Value"], x)
+        self._set(n.inputs["From Min"], e0)
+        self._set(n.inputs["From Max"], e1)
+        return n.outputs["Result"]
+
+    def smooth_inv(self, e0, e1, x):
+        """1 at x <= e0, 0 at x >= e1."""
+        return self.math('SUBTRACT', 1.0, self.smooth(e0, e1, x))
+
+    def noise(self, vec, scale, detail=4.0, w=None, rough=0.5):
+        n = self.node("ShaderNodeTexNoise", noise_dimensions='4D' if w is not None else '3D')
+        self._set(n.inputs["Vector"], vec)
+        self._set(n.inputs["Scale"], scale)
+        n.inputs["Detail"].default_value = detail
+        n.inputs["Roughness"].default_value = rough
+        if w is not None:
+            self._set(n.inputs["W"], w)
+        return n.outputs["Fac"]
 
 
-def build_mesh(name, height, p):
-    seg = int(p["mesh_segments"])
-    bm = bmesh.new()
-    bmesh.ops.create_uvsphere(bm, u_segments=seg, v_segments=seg // 2, radius=1.0)
-    me = bpy.data.meshes.new(name)
-    bm.to_mesh(me)
-    bm.free()
+# ============================================================================
+# Crater layer group: one Voronoi octave of craters
+# ============================================================================
 
-    nv = len(me.vertices)
-    co = np.empty(nv * 3, dtype=np.float64)
-    me.vertices.foreach_get("co", co)
-    unit = co.reshape(-1, 3)
-    unit /= np.linalg.norm(unit, axis=1)[:, None]
-    lat = np.arcsin(np.clip(unit[:, 2], -1, 1))
-    lon = np.arctan2(unit[:, 1], unit[:, 0])
+def build_layer_group():
+    ng = bpy.data.node_groups.get(LAYER_NAME)
+    if ng:
+        return ng
+    ng = bpy.data.node_groups.new(LAYER_NAME, "ShaderNodeTree")
+    add_socket(ng, "Vector", 'INPUT', "V")
+    add_socket(ng, "Scale", 'INPUT', "F", 5.0)
+    add_socket(ng, "Size", 'INPUT', "F", 0.35)
+    add_socket(ng, "Density", 'INPUT', "F", 0.7)
+    add_socket(ng, "Depth", 'INPUT', "F", 0.2)
+    add_socket(ng, "Seed", 'INPUT', "F", 0.0)
+    add_socket(ng, "Fresh Fraction", 'INPUT', "F", 0.1)
+    add_socket(ng, "Height", 'OUTPUT', "F")
+    add_socket(ng, "Fresh", 'OUTPUT', "F")
 
-    hv = sample_bilinear(height, lat, lon)
-    new = unit * (p["radius"] * (1.0 + hv * p["relief"]))[:, None]
-    me.vertices.foreach_set("co", new.astype(np.float32).ravel())
+    b = Builder(ng)
+    gi = b.node("NodeGroupInput")
+    b.x = 200
+    vor = b.node("ShaderNodeTexVoronoi", voronoi_dimensions='4D', feature='F1')
+    b.link(gi.outputs["Vector"], vor.inputs["Vector"])
+    b.link(gi.outputs["Scale"], vor.inputs["Scale"])
+    b.link(gi.outputs["Seed"], vor.inputs["W"])
+    vor.inputs["Randomness"].default_value = 1.0
+    sep = b.node("ShaderNodeSeparateColor")
+    b.link(vor.outputs["Color"], sep.inputs["Color"])
+    R, G, B = sep.outputs[0], sep.outputs[1], sep.outputs[2]
 
-    # equirectangular UVs (seam- and pole-safe)
-    lv = np.empty(len(me.loops), dtype=np.int64)
-    me.loops.foreach_get("vertex_index", lv)
-    ls = np.empty(len(me.polygons), dtype=np.int64)
-    lt = np.empty(len(me.polygons), dtype=np.int64)
-    me.polygons.foreach_get("loop_start", ls)
-    me.polygons.foreach_get("loop_total", lt)
-    o = np.argsort(ls)
-    ls, lt = ls[o], lt[o]
-    poly = np.repeat(np.arange(len(ls)), lt)
+    # per-cell radius (in cell units) and presence
+    rr = b.math('MULTIPLY', R, R)
+    rad = b.math('MULTIPLY', gi.outputs["Size"], b.math('MULTIPLY_ADD', rr, 0.75, 0.25))
+    present = b.math('LESS_THAN', G, gi.outputs["Density"])
+    x = b.math('DIVIDE', vor.outputs["Distance"], rad)
 
-    u = (lon[lv] + math.pi) / TAU
-    v = (lat[lv] + math.pi / 2) / math.pi
-    pole = np.abs(unit[lv, 2]) > 0.999999
-    umax = np.maximum.reduceat(np.where(pole, -1.0, u), ls)
-    umin = np.minimum.reduceat(np.where(pole, 2.0, u), ls)
-    u = np.where(((umax - umin) > 0.5)[poly] & (u < 0.5), u + 1.0, u)
-    cnt = np.add.reduceat((~pole).astype(np.float64), ls)
-    mean_u = np.add.reduceat(np.where(pole, 0.0, u), ls) / np.maximum(cnt, 1)
-    u = np.where(pole, mean_u[poly], u)
-    uvl = me.uv_layers.new(name="UVMap")
-    uvl.data.foreach_set("uv", np.stack([u, v], 1).astype(np.float32).ravel())
+    # bowl with flat floor + raised rim with smooth falloff
+    bowl = b.math('MAXIMUM', b.math('MINIMUM', b.math('MULTIPLY_ADD', x, x, -1.0), 0.0), -0.8)
+    t = b.math('MULTIPLY', b.math('SUBTRACT', x, 1.0), 3.5)
+    rim = b.math('MULTIPLY', b.math('EXPONENT', b.math('MULTIPLY', b.math('MULTIPLY', t, t), -1.0)), 0.22)
+    # central peak for the largest cells
+    peak = b.math('MULTIPLY',
+                  b.math('EXPONENT', b.math('MULTIPLY', b.math('MULTIPLY', x, x), -40.0)),
+                  b.math('MULTIPLY', b.smooth(0.6, 0.9, R), 0.35))
+    prof = b.math('ADD', b.math('ADD', bowl, rim), peak)
 
-    me.polygons.foreach_set("use_smooth", [True] * len(me.polygons))
-    me.update()
-    return me
+    # absolute depth proportional to crater size (rad / scale)
+    size_abs = b.math('DIVIDE', rad, gi.outputs["Scale"])
+    h = b.math('MULTIPLY', b.math('MULTIPLY', prof, size_abs),
+               b.math('MULTIPLY', gi.outputs["Depth"], present))
+
+    fresh = b.math('MULTIPLY', b.math('LESS_THAN', B, gi.outputs["Fresh Fraction"]), present)
+    fresh = b.math('MULTIPLY', fresh, b.smooth_inv(0.6, 1.6, x))
+
+    b.x += 300
+    go = b.node("NodeGroupOutput")
+    b.link(h, go.inputs["Height"])
+    b.link(fresh, go.inputs["Fresh"])
+    return ng
 
 
-def build_material(name, img):
-    mat = bpy.data.materials.new(name)
+# ============================================================================
+# Main surface group (all the user-facing controls live here)
+# ============================================================================
+
+PARAMS = [
+    # name, kind, default, min, max
+    ("Seed", "F", 0.0, -1000.0, 1000.0),
+    ("Relief", "F", 1.0, 0.0, 10.0),
+    ("Crater Scale", "F", 3.0, 0.5, 20.0),
+    ("Crater Density", "F", 0.75, 0.0, 1.0),
+    ("Crater Size", "F", 0.38, 0.05, 0.5),
+    ("Crater Depth", "F", 0.22, 0.0, 1.0),
+    ("Small Crater Amount", "F", 0.8, 0.0, 2.0),
+    ("Mare Amount", "F", 0.5, 0.0, 1.0),
+    ("Mare Softness", "F", 0.12, 0.01, 0.5),
+    ("Mare Scale", "F", 1.6, 0.2, 6.0),
+    ("Near Side Bias", "F", 0.35, 0.0, 1.0),
+    ("Mare Crater Reduction", "F", 0.75, 0.0, 1.0),
+    ("Highland Color", "C", (0.20, 0.19, 0.18, 1.0), None, None),
+    ("Mare Color", "C", (0.060, 0.060, 0.064, 1.0), None, None),
+    ("Mare Color 2", "C", (0.080, 0.071, 0.060, 1.0), None, None),
+    ("Albedo Variation", "F", 0.25, 0.0, 1.0),
+    ("Fresh Crater Brightness", "F", 0.6, 0.0, 3.0),
+    ("Fresh Crater Fraction", "F", 0.08, 0.0, 1.0),
+    ("Ray Strength", "F", 0.6, 0.0, 2.0),
+    ("Ray Density", "F", 0.25, 0.0, 1.0),
+    ("Ray Length", "F", 0.6, 0.05, 2.0),
+]
+
+LAYER_MULTS = [1.0, 2.2, 4.8, 10.5, 23.0]   # crater octaves
+
+
+def build_surface_group():
+    ng = bpy.data.node_groups.get(GROUP_NAME)
+    if ng:
+        return ng
+    layer = build_layer_group()
+    ng = bpy.data.node_groups.new(GROUP_NAME, "ShaderNodeTree")
+    for name, kind, d, lo, hi in PARAMS:
+        add_socket(ng, name, 'INPUT', kind, d, lo, hi)
+    add_socket(ng, "Color", 'OUTPUT', "C")
+    add_socket(ng, "Height", 'OUTPUT', "F")
+    add_socket(ng, "Mare", 'OUTPUT', "F")
+
+    b = Builder(ng)
+    gi = b.node("NodeGroupInput")
+    I = gi.outputs
+    b.x = 220
+    tc = b.node("ShaderNodeTexCoord")
+    P = b.vmath('NORMALIZE', tc.outputs["Object"])
+
+    # ---- maria mask: low-frequency noise + near-side bias, soft edges -------
+    seedw = I["Seed"]
+    mn = b.noise(P, I["Mare Scale"], 3.0, w=seedw, rough=0.55)
+    near = b.vmath('DOT_PRODUCT', P, (0.0, -1.0, 0.0))
+    mval = b.math('ADD', mn, b.math('MULTIPLY', near, b.math('MULTIPLY', I["Near Side Bias"], 0.35)))
+    thr = b.math('SUBTRACT', 0.72, b.math('MULTIPLY', I["Mare Amount"], 0.3))
+    edge_n = b.noise(P, 9.0, 4.0, w=b.math('ADD', seedw, 3.3))
+    mval = b.math('MULTIPLY_ADD', b.math('SUBTRACT', edge_n, 0.5), 0.05, mval)
+    mr = b.node("ShaderNodeMapRange", interpolation_type='SMOOTHSTEP')
+    b.link(mval, mr.inputs["Value"])
+    b.link(b.math('SUBTRACT', thr, I["Mare Softness"]), mr.inputs["From Min"])
+    b.link(b.math('ADD', thr, I["Mare Softness"]), mr.inputs["From Max"])
+    mare = mr.outputs["Result"]
+
+    # ---- craters: several Voronoi octaves -------------------------------------
+    keep = b.math('SUBTRACT', 1.0, b.math('MULTIPLY', mare, I["Mare Crater Reduction"]))
+    height = None
+    fresh = None
+    for i, mult in enumerate(LAYER_MULTS):
+        gn = b.node("ShaderNodeGroup")
+        gn.node_tree = layer
+        b.link(P, gn.inputs["Vector"])
+        b.link(b.math('MULTIPLY', I["Crater Scale"], mult), gn.inputs["Scale"])
+        b.link(I["Crater Size"], gn.inputs["Size"])
+        b.link(I["Crater Density"], gn.inputs["Density"])
+        depth = I["Crater Depth"] if i < 2 else b.math('MULTIPLY', I["Crater Depth"], I["Small Crater Amount"])
+        b.link(depth, gn.inputs["Depth"])
+        b.link(b.math('ADD', seedw, 11.7 * (i + 1)), gn.inputs["Seed"])
+        b.link(I["Fresh Crater Fraction"], gn.inputs["Fresh Fraction"])
+        # maria were flooded after most craters formed: big ones vanish there
+        k = keep if i < 3 else b.math('MAXIMUM', keep, 0.5)
+        h = b.math('MULTIPLY', gn.outputs["Height"], k)
+        height = h if height is None else b.math('ADD', height, h)
+        f = gn.outputs["Fresh"]
+        fresh = f if fresh is None else b.math('MAXIMUM', fresh, f)
+
+    # basins sit lower; rough highland undulation
+    hl = b.math('MULTIPLY', b.math('SUBTRACT', b.noise(P, 2.5, 5.0, w=b.math('ADD', seedw, 7.0)), 0.5), 0.006)
+    height = b.math('ADD', height, b.math('MULTIPLY', hl, b.math('SUBTRACT', 1.0, mare)))
+    height = b.math('SUBTRACT', height, b.math('MULTIPLY', mare, 0.004))
+
+    # ---- ray systems (bright streaks from a few young craters) ---------------
+    rv = b.node("ShaderNodeTexVoronoi", voronoi_dimensions='4D', feature='F1')
+    b.link(P, rv.inputs["Vector"])
+    rv.inputs["Scale"].default_value = 1.6
+    b.link(b.math('ADD', seedw, 41.0), rv.inputs["W"])
+    rsep = b.node("ShaderNodeSeparateColor")
+    b.link(rv.outputs["Color"], rsep.inputs["Color"])
+    rpresent = b.math('LESS_THAN', rsep.outputs[0], I["Ray Density"])
+    rdir = b.vmath('NORMALIZE', b.vmath('SUBTRACT', P, rv.outputs["Position"]))
+    streak = b.noise(b.vmath('SCALE', rdir, scale=25.0), 1.0, 2.0,
+                     w=b.math('MULTIPLY', rsep.outputs[1], 100.0))
+    streak = b.smooth(0.58, 0.75, streak)
+    fall = b.smooth_inv(0.0, I["Ray Length"], rv.outputs["Distance"])
+    core = b.smooth_inv(0.0, 0.08, rv.outputs["Distance"])
+    rays = b.math('MULTIPLY', b.math('MAXIMUM', b.math('MULTIPLY', streak, fall), core), rpresent)
+    rays = b.math('MULTIPLY', rays, I["Ray Strength"], clamp=True)
+
+    # ---- albedo ---------------------------------------------------------------
+    v1 = b.noise(P, 4.0, 6.0, w=b.math('ADD', seedw, 21.0))
+    v2 = b.noise(P, 2.0, 3.0, w=b.math('ADD', seedw, 31.0))
+    mare_col = b.mix_col(b.smooth(0.4, 0.6, v2), I["Mare Color"], I["Mare Color 2"])
+    col = b.mix_col(mare, I["Highland Color"], mare_col)
+    var = b.math('MULTIPLY_ADD', b.math('SUBTRACT', v1, 0.5), b.math('MULTIPLY', I["Albedo Variation"], 2.0), 1.0)
+    cm = b.node("ShaderNodeMix", data_type='RGBA', blend_type='MULTIPLY')
+    cm.inputs[0].default_value = 1.0
+    b.link(col, cm.inputs[6])
+    b.link(b.node("ShaderNodeCombineColor").outputs[0], cm.inputs[7])
+    comb = cm.inputs[7].links[0].from_node
+    for j in range(3):
+        b.link(var, comb.inputs[j])
+    col = cm.outputs[2]
+    bright = b.math('MULTIPLY', fresh, I["Fresh Crater Brightness"])
+    add = b.node("ShaderNodeMix", data_type='RGBA', blend_type='SCREEN')
+    b.link(b.math('MINIMUM', bright, 1.0), add.inputs[0])
+    b.link(col, add.inputs[6])
+    add.inputs[7].default_value = (0.35, 0.34, 0.33, 1.0)
+    col = add.outputs[2]
+    col = b.mix_col(rays, col, (0.32, 0.31, 0.30, 1.0))
+
+    height = b.math('MULTIPLY', height, I["Relief"])
+
+    b.x += 300
+    b.y = 0
+    go = b.node("NodeGroupOutput")
+    b.link(col, go.inputs["Color"])
+    b.link(height, go.inputs["Height"])
+    b.link(mare, go.inputs["Mare"])
+    return ng
+
+
+def build_material():
+    group = build_surface_group()
+    mat = bpy.data.materials.new("Moon")
     mat.use_nodes = True
     N, L = mat.node_tree.nodes, mat.node_tree.links
     N.clear()
-    out = N.new("ShaderNodeOutputMaterial"); out.location = (400, 0)
-    bsdf = N.new("ShaderNodeBsdfDiffuse"); bsdf.location = (150, 0)
+    g = N.new("ShaderNodeGroup"); g.node_tree = group; g.location = (-300, 0)
+    g.name = g.label = GROUP_NAME
+    g.width = 260
+    bsdf = N.new("ShaderNodeBsdfDiffuse"); bsdf.location = (100, 100)
     bsdf.inputs["Roughness"].default_value = 1.0
-    tex = N.new("ShaderNodeTexImage"); tex.location = (-200, 0)
-    tex.image = img
-    uv = N.new("ShaderNodeUVMap"); uv.location = (-400, 0); uv.uv_map = "UVMap"
-    L.new(uv.outputs["UV"], tex.inputs["Vector"])
-    L.new(tex.outputs["Color"], bsdf.inputs["Color"])
+    disp = N.new("ShaderNodeDisplacement"); disp.location = (100, -150)
+    disp.inputs["Midlevel"].default_value = 0.0
+    disp.inputs["Scale"].default_value = 1.0
+    out = N.new("ShaderNodeOutputMaterial"); out.location = (350, 0)
+    L.new(g.outputs["Color"], bsdf.inputs["Color"])
+    L.new(g.outputs["Height"], disp.inputs["Height"])
     L.new(bsdf.outputs[0], out.inputs["Surface"])
+    L.new(disp.outputs[0], out.inputs["Displacement"])
+    # true displacement in Cycles, bump everywhere else
+    for owner in (mat, getattr(mat, "cycles", None)):
+        if owner is not None and hasattr(owner, "displacement_method"):
+            try:
+                owner.displacement_method = 'BOTH'
+            except Exception:
+                pass
     return mat
 
 
-# ----------------------------------------------------------------------------
+# ============================================================================
 # Operator / UI
-# ----------------------------------------------------------------------------
+# ============================================================================
+
+def find_moon_group_node(obj):
+    if not obj or not obj.active_material or not obj.active_material.node_tree:
+        return None
+    for n in obj.active_material.node_tree.nodes:
+        if n.type == 'GROUP' and n.node_tree and n.node_tree.name.startswith(GROUP_NAME):
+            return n
+    return None
+
 
 class MESH_OT_add_moon(bpy.types.Operator):
-    """Add a procedural moon"""
+    """Add a procedural moon (adjust it in the Sidebar > Moon panel)"""
     bl_idname = "mesh.add_moon"
     bl_label = "Moon"
     bl_options = {'REGISTER', 'UNDO'}
 
     radius: FloatProperty(name="Radius", default=1.0, min=0.001, soft_max=1000.0, unit='LENGTH')
-    seed: IntProperty(name="Seed", default=7, min=0)
-    resolution: EnumProperty(name="Texture",
-                             items=[('1024', "1K", ""), ('2048', "2K", "")], default='2048')
-    mesh_segments: IntProperty(name="Mesh Segments", default=384, min=64, max=1024)
-    relief: FloatProperty(name="Relief", default=1.5, min=0.0, soft_max=6.0)
-    crater_count: IntProperty(name="Craters", default=400, min=0, soft_max=1500)
-    crater_max: FloatProperty(name="Largest Crater", default=0.12, min=0.015, max=0.3)
-    maria_amount: FloatProperty(name="Maria Amount", default=0.5, min=0.0, max=1.0)
-    brightness: FloatProperty(name="Albedo", default=1.0, min=0.1, max=4.0)
+    subdivisions: IntProperty(name="Subdivisions", default=6, min=3, max=7)
+    render_subdiv: IntProperty(name="Render Subdivision", default=2, min=0, max=4,
+                               description="Extra subdivision at render time (Cycles displacement)")
 
     def execute(self, context):
         if context.mode != 'OBJECT':
             bpy.ops.object.mode_set(mode='OBJECT')
-        p = self.as_keywords()
-        W = int(self.resolution)
-        height, col = generate_surface(W // 2, W, p)
-        me = build_mesh("Moon", height, p)
-        me.materials.append(build_material("Moon", make_albedo_image("Moon_Albedo", col)))
-
-        obj = bpy.data.objects.new("Moon", me)
-        context.collection.objects.link(obj)
-        obj.location = context.scene.cursor.location
-        for o in context.selected_objects:
-            o.select_set(False)
-        obj.select_set(True)
-        context.view_layer.objects.active = obj
+        bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=self.subdivisions, radius=1.0,
+                                              location=context.scene.cursor.location)
+        obj = context.active_object
+        obj.name = obj.data.name = "Moon"
+        obj.scale = (self.radius,) * 3
+        bpy.ops.object.shade_smooth()
+        sub = obj.modifiers.new("Subdivision", 'SUBSURF')
+        sub.levels = 0
+        sub.render_levels = self.render_subdiv
+        obj.data.materials.append(build_material())
         return {'FINISHED'}
 
 
 class VIEW3D_PT_moon(bpy.types.Panel):
-    bl_label = "Moon Generator"
+    bl_label = "Moon"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = "Moon"
 
     def draw(self, context):
-        self.layout.operator(MESH_OT_add_moon.bl_idname, text="Add Moon", icon='MESH_UVSPHERE')
+        lay = self.layout
+        lay.operator(MESH_OT_add_moon.bl_idname, text="Add Moon", icon='MESH_UVSPHERE')
+        gn = find_moon_group_node(context.active_object)
+        if gn is None:
+            lay.label(text="Select a moon to edit it")
+            return
+        sections = {
+            "Seed": "General", "Crater Scale": "Craters", "Mare Amount": "Maria",
+            "Highland Color": "Color", "Fresh Crater Brightness": "Young Craters / Rays",
+        }
+        col = lay.column(align=True)
+        for sock in gn.inputs:
+            if sock.name in sections:
+                lay.separator()
+                lay.label(text=sections[sock.name])
+                col = lay.column(align=True)
+            if not sock.is_linked and hasattr(sock, "default_value"):
+                col.prop(sock, "default_value", text=sock.name)
 
 
 def menu_func(self, context):
