@@ -185,7 +185,7 @@ def build_layer_group():
 PARAMS = [
     # name, kind, default, min, max
     ("Seed", "F", 0.0, -1000.0, 1000.0),
-    ("Relief", "F", 2.0, 0.0, 10.0),
+    ("Relief", "F", 1.0, 0.0, 10.0),
     ("Crater Scale", "F", 3.0, 0.5, 20.0),
     ("Crater Density", "F", 1.0, 0.0, 1.0),
     ("Crater Size", "F", 0.42, 0.05, 0.5),
@@ -198,7 +198,7 @@ PARAMS = [
     ("Mare Crater Reduction", "F", 0.75, 0.0, 1.0),
     ("Highland Color", "C", (0.25, 0.24, 0.225, 1.0), None, None),
     ("Mare Color", "C", (0.058, 0.060, 0.066, 1.0), None, None),
-    ("Mare Color 2", "C", (0.080, 0.071, 0.060, 1.0), None, None),
+    ("Mare Color 2", "C", (0.072, 0.068, 0.062, 1.0), None, None),
     ("Albedo Variation", "F", 0.25, 0.0, 1.0),
     ("Fresh Crater Brightness", "F", 0.6, 0.0, 3.0),
     ("Fresh Crater Fraction", "F", 0.03, 0.0, 1.0),
