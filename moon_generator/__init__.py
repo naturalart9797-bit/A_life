@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Moon Generator",
     "author": "A_life",
-    "version": (4, 0, 0),
+    "version": (4, 1, 0),
     "blender": (3, 6, 0),
     "location": "View3D > Add > Mesh > Moon  /  Sidebar (N) > Moon",
     "description": "Fully procedural, adjustable moon (node-based craters, maria, rays)",
@@ -205,6 +205,8 @@ PARAMS = [
     ("Ray Strength", "F", 0.6, 0.0, 2.0),
     ("Ray Density", "F", 0.25, 0.0, 1.0),
     ("Ray Length", "F", 0.6, 0.05, 2.0),
+    ("Emission Strength", "F", 0.0, 0.0, 100.0),
+    ("Emission Tint", "C", (1.0, 1.0, 1.0, 1.0), None, None),
 ]
 
 LAYER_MULTS = [1.0, 2.2, 4.8, 10.5, 23.0]   # crater octaves
@@ -221,6 +223,8 @@ def build_surface_group():
     add_socket(ng, "Color", 'OUTPUT', "C")
     add_socket(ng, "Height", 'OUTPUT', "F")
     add_socket(ng, "Mare", 'OUTPUT', "F")
+    add_socket(ng, "Emission", 'OUTPUT', "C")
+    add_socket(ng, "Emission Strength", 'OUTPUT', "F")
 
     b = Builder(ng)
     gi = b.node("NodeGroupInput")
@@ -332,6 +336,13 @@ def build_surface_group():
     b.link(col, go.inputs["Color"])
     b.link(height, go.inputs["Height"])
     b.link(mare, go.inputs["Mare"])
+    # emission uses the surface albedo (maria stay dark), tinted
+    et = b.node("ShaderNodeMix", data_type='RGBA', blend_type='MULTIPLY')
+    et.inputs[0].default_value = 1.0
+    b.link(col, et.inputs[6])
+    b.link(I["Emission Tint"], et.inputs[7])
+    b.link(et.outputs[2], go.inputs["Emission"])
+    b.link(I["Emission Strength"], go.inputs["Emission Strength"])
     return ng
 
 
@@ -352,7 +363,13 @@ def build_material():
     out = N.new("ShaderNodeOutputMaterial"); out.location = (350, 0)
     L.new(g.outputs["Color"], bsdf.inputs["Color"])
     L.new(g.outputs["Height"], disp.inputs["Height"])
-    L.new(bsdf.outputs[0], out.inputs["Surface"])
+    emit = N.new("ShaderNodeEmission"); emit.location = (100, 300)
+    L.new(g.outputs["Emission"], emit.inputs["Color"])
+    L.new(g.outputs["Emission Strength"], emit.inputs["Strength"])
+    addsh = N.new("ShaderNodeAddShader"); addsh.location = (250, 150)
+    L.new(bsdf.outputs[0], addsh.inputs[0])
+    L.new(emit.outputs[0], addsh.inputs[1])
+    L.new(addsh.outputs[0], out.inputs["Surface"])
     L.new(disp.outputs[0], out.inputs["Displacement"])
     # true displacement in Cycles, bump everywhere else
     for owner in (mat, getattr(mat, "cycles", None)):
@@ -420,6 +437,7 @@ class VIEW3D_PT_moon(bpy.types.Panel):
         sections = {
             "Seed": "General", "Crater Scale": "Craters", "Mare Amount": "Maria",
             "Highland Color": "Color", "Fresh Crater Brightness": "Young Craters / Rays",
+            "Emission Strength": "Emission",
         }
         col = lay.column(align=True)
         for sock in gn.inputs:
