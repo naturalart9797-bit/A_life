@@ -22,4 +22,4 @@ Edit > Preferences > Add-ons > Install... > `moon_generator.zip` > enable "Moon 
 | Maria | Mare Amount, Softness, Scale, Near Side Bias, Mare Crater Reduction |
 | Color | Highland Color, Mare Color, Mare Color 2, Albedo Variation |
 | Young Craters / Rays | Fresh Crater Brightness, Fresh Crater Fraction, Ray Strength, Ray Density, Ray Length |
-| Emission | Emission Strength (0 = off), Emission Tint |
+| Emission | Emission Strength, Emission Tint (the surface is an Emission shader: it glows in its own colour, no light needed) |

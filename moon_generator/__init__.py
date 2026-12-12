@@ -224,7 +224,7 @@ PARAMS = [
     ("Ray Strength", "F", 0.6, 0.0, 2.0),
     ("Ray Density", "F", 0.25, 0.0, 1.0),
     ("Ray Length", "F", 0.6, 0.05, 2.0),
-    ("Emission Strength", "F", 0.0, 0.0, 100.0),
+    ("Emission Strength", "F", 3.0, 0.0, 100.0),
     ("Emission Tint", "C", (1.0, 1.0, 1.0, 1.0), None, None),
 ]
 
@@ -375,21 +375,16 @@ def build_material():
     g = N.new("ShaderNodeGroup"); g.node_tree = group; g.location = (-300, 0)
     g.name = g.label = GROUP_NAME
     g.width = 260
-    bsdf = N.new("ShaderNodeBsdfDiffuse"); bsdf.location = (100, 100)
-    bsdf.inputs["Roughness"].default_value = 1.0
     disp = N.new("ShaderNodeDisplacement"); disp.location = (100, -150)
     disp.inputs["Midlevel"].default_value = 0.0
     disp.inputs["Scale"].default_value = 1.0
     out = N.new("ShaderNodeOutputMaterial"); out.location = (350, 0)
-    L.new(g.outputs["Color"], bsdf.inputs["Color"])
     L.new(g.outputs["Height"], disp.inputs["Height"])
     emit = N.new("ShaderNodeEmission"); emit.location = (100, 300)
     L.new(g.outputs["Emission"], emit.inputs["Color"])
     L.new(g.outputs["Emission Strength"], emit.inputs["Strength"])
-    addsh = N.new("ShaderNodeAddShader"); addsh.location = (250, 150)
-    L.new(bsdf.outputs[0], addsh.inputs[0])
-    L.new(emit.outputs[0], addsh.inputs[1])
-    L.new(addsh.outputs[0], out.inputs["Surface"])
+    L.new(emit.outputs[0], out.inputs["Surface"])      # the moon glows with its own surface colour
+    g.inputs["Emission Strength"].default_value = 3.0
     L.new(disp.outputs[0], out.inputs["Displacement"])
     # true displacement in Cycles, bump everywhere else
     for owner in (mat, getattr(mat, "cycles", None)):
