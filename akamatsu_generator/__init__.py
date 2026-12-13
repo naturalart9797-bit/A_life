@@ -4,10 +4,10 @@
 bl_info = {
     "name": "Akamatsu Generator (アカマツ生成)",
     "author": "A_life",
-    "version": (1, 0, 0),
+    "version": (1, 1, 0),
     "blender": (3, 6, 0),
     "location": "View3D > Sidebar (N) > アカマツ  /  Add > Mesh > アカマツ",
-    "description": "アカマツ(赤松)をプロシージャルに生成します。曲がった幹、赤い樹皮、層状の針葉の塊",
+    "description": "アカマツ(赤松)の木・林をプロシージャルに生成します。背景用の軽量な葉の塊モード付き",
     "category": "Add Mesh",
 }
 
@@ -200,6 +200,8 @@ class AkamatsuTree:
         self.branches = []
         self.tufts = []          # (position, direction, scale)
         self.garden = p.style == 'GARDEN'
+        self.clump = getattr(p, 'foliage_mode', 'CLUMP') == 'CLUMP'
+        self.clump_size = p.clump_size
 
     # -- trunk --------------------------------------------------------------
     def build_trunk(self):
@@ -378,12 +380,16 @@ class AkamatsuTree:
                 self.add_side_branches(br, level + 1, next_count)
         self.add_tufts(parent, tip_only=True)
 
+
     def add_tufts(self, branch, tip_only=False):
         p, rng = self.p, self.rng
         if branch.level == 9:
             return
         extent = p.foliage_extent
-        spacing = p.needle_length * (1.6 if not self.garden else 1.0) / max(0.05, p.foliage_density)
+        if self.clump:
+            spacing = self.clump_size * 1.1 / max(0.05, p.foliage_density)
+        else:
+            spacing = p.needle_length * (1.6 if not self.garden else 1.0) / max(0.05, p.foliage_density)
         start = 1.0 - extent if not tip_only else 0.85
         span = branch.length * (1.0 - start)
         n = max(1, int(span / spacing))
@@ -412,6 +418,9 @@ class AkamatsuTree:
         bark.add_tube(self.trunk.points, self.trunk.radii, p.trunk_sides, trunk_attr,
                       irregular=self.trunk_irregular, cap_base=True)
         for br in self.branches:
+            # Fine twigs are hidden inside the foliage clumps: skip them to save polygons.
+            if self.clump and p.make_needles and br.level >= 3:
+                continue
             sides = max(3, p.branch_sides if br.level <= 1 else p.branch_sides - 2)
             if br.level == 9:
                 bark.add_tube(br.points, br.radii, 4, lambda pos, t: 0.0)
@@ -421,8 +430,76 @@ class AkamatsuTree:
 
         needles = MeshBuilder()
         if p.make_needles:
-            self.build_needles(needles)
+            if self.clump:
+                self.build_clumps(needles)
+            else:
+                self.build_needles(needles)
         return bark, needles
+
+    def build_clumps(self, mb):
+        """Low-poly foliage for background trees.
+
+        Each clump is a small flattened core plus a starburst of long,
+        upward-splaying spikes (needle bundles).  From a distance this reads
+        as a fluffy pine tuft with a jagged, needle-like silhouette, at a
+        fraction of the polygon count of real needles.
+        """
+        p, rng = self.p, self.rng
+        core_v, core_f = ICOSPHERE
+        size0 = self.clump_size
+        n_spikes = p.clump_spikes
+        flat = 0.42 if not self.garden else 0.32
+        for pos, tan, scale in self.tufts:
+            var = rng.random()
+            size = size0 * scale * rng.uniform(0.75, 1.25)
+            fwd = Vector((tan.x, tan.y, 0.0))
+            if fwd.length < 1e-4:
+                fwd = Vector((1.0, 0.0, 0.0))
+            fwd.normalize()
+            fwd = rotate(fwd, UP, rng.uniform(-0.6, 0.6))
+            side = UP.cross(fwd).normalized()
+            rl, rw, rh = size * 1.2, size, size * flat
+            center = pos + UP * (rh * 0.3)
+
+            def place(x, y, z):
+                return center + fwd * x + side * y + UP * z
+
+            # Dark inner core keeps the clump opaque.
+            base = len(mb.verts)
+            for v in core_v:
+                j = rng.uniform(0.75, 1.15) * 0.62
+                z = v.z * rh * j
+                mb.verts.append(place(v.x * rl * j, v.y * rw * j, z * (0.6 if z < 0 else 1.0)))
+                mb.attr.append(0.12 + 0.3 * (v.z * 0.5 + 0.5) + 0.2 * var)
+            for f in core_f:
+                mb.faces.append(tuple(base + i for i in f))
+                mb.uvs.append(((0.0, 0.0), (1.0, 0.0), (0.5, 1.0)))
+                mb.mat.append(1)
+                mb.smooth.append(True)
+
+            # Starburst of needle bundles, splaying outward and upward.
+            for _ in range(n_spikes):
+                az = rng.random() * math.tau
+                el = max(-0.35, min(1.2, rng.gauss(0.35, 0.4)))
+                dx, dy, dz = math.cos(az) * math.cos(el), math.sin(az) * math.cos(el), math.sin(el)
+                out = (fwd * (dx * rl) + side * (dy * rw) + UP * (dz * rh * 1.6))
+                L = out.length * rng.uniform(0.85, 1.2)
+                out.normalize()
+                root = place(dx * rl * 0.25, dy * rw * 0.25, dz * rh * 0.2)
+                sv = out.cross(UP)
+                if sv.length < 1e-3:
+                    sv = side.copy()
+                sv = sv.normalized() * (size * rng.uniform(0.14, 0.22))
+                tip = root + out * L
+                i = len(mb.verts)
+                mb.verts.extend((root - sv, root + sv, tip))
+                lo_v = 0.15 + 0.2 * var
+                hi_v = min(1.0, 0.55 + 0.25 * (dz * 0.5 + 0.5) + 0.25 * var)
+                mb.attr.extend((lo_v, lo_v, hi_v))
+                mb.faces.append((i, i + 1, i + 2))
+                mb.uvs.append(((0.0, 0.0), (1.0, 0.0), (0.5, 1.0)))
+                mb.mat.append(1)
+                mb.smooth.append(False)
 
     def build_needles(self, mb):
         p, rng = self.p, self.rng
@@ -584,7 +661,7 @@ def make_bark_material(name):
 
 def make_needle_material(name):
     mat = bpy.data.materials.new(name)
-    mat.diffuse_color = (0.12, 0.3, 0.07, 1.0)
+    mat.diffuse_color = (0.1, 0.28, 0.06, 1.0)
     mat.use_nodes = True
     nt = mat.node_tree
     nodes, links = nt.nodes, nt.links
@@ -599,71 +676,150 @@ def make_needle_material(name):
     attr.location = (-300, 0)
     attr.attribute_name = "pine_bark"   # per-tuft random value lives in the same attribute
     col = _ramp(nodes, links, attr.outputs["Fac"],
-                [(0.0, (0.05, 0.16, 0.04, 1)), (0.6, (0.10, 0.27, 0.06, 1)),
-                 (1.0, (0.22, 0.36, 0.08, 1))], 0, 0)
+                [(0.0, (0.03, 0.09, 0.02, 1)), (0.5, (0.09, 0.24, 0.05, 1)),
+                 (1.0, (0.30, 0.52, 0.10, 1))], 0, 0)
     links.new(col, bsdf.inputs["Base Color"])
     return mat
 
 
+def get_material(name, maker):
+    """Reuse an existing material so many trees share one (and user edits survive)."""
+    mat = bpy.data.materials.get(name)
+    return mat if mat is not None else maker(name)
+
+
+def _build_icosphere(subdiv=1):
+    t = (1.0 + 5 ** 0.5) / 2.0
+    verts = [Vector(v).normalized() for v in (
+        (-1, t, 0), (1, t, 0), (-1, -t, 0), (1, -t, 0),
+        (0, -1, t), (0, 1, t), (0, -1, -t), (0, 1, -t),
+        (t, 0, -1), (t, 0, 1), (-t, 0, -1), (-t, 0, 1))]
+    faces = [(0, 11, 5), (0, 5, 1), (0, 1, 7), (0, 7, 10), (0, 10, 11),
+             (1, 5, 9), (5, 11, 4), (11, 10, 2), (10, 7, 6), (7, 1, 8),
+             (3, 9, 4), (3, 4, 2), (3, 2, 6), (3, 6, 8), (3, 8, 9),
+             (4, 9, 5), (2, 4, 11), (6, 2, 10), (8, 6, 7), (9, 8, 1)]
+    for _ in range(subdiv):
+        cache = {}
+
+        def mid(a, b):
+            key = (min(a, b), max(a, b))
+            if key not in cache:
+                verts.append((verts[a] + verts[b]).normalized())
+                cache[key] = len(verts) - 1
+            return cache[key]
+
+        new_faces = []
+        for a, b, c in faces:
+            ab, bc, ca = mid(a, b), mid(b, c), mid(c, a)
+            new_faces += [(a, ab, ca), (b, bc, ab), (c, ca, bc), (ab, bc, ca)]
+        faces = new_faces
+    return verts, faces
+
+
+ICOSPHERE = _build_icosphere(0)
+
+
+def create_tree_object(context, p, collection, location, name="Akamatsu", materials=None):
+    tree = AkamatsuTree(p)
+    bark, needles = tree.build()
+    bark_mat, needle_mat = materials if materials else (None, None)
+
+    if p.separate_foliage and needles.faces:
+        me = bark.to_mesh(name, "pine_bark")
+        if bark_mat:
+            me.materials.append(bark_mat)
+        obj = bpy.data.objects.new(name, me)
+        collection.objects.link(obj)
+        obj.location = location
+        for i in range(len(needles.mat)):
+            needles.mat[i] = 0
+        nme = needles.to_mesh(name + "_Foliage", "pine_bark")
+        if needle_mat:
+            nme.materials.append(needle_mat)
+        nobj = bpy.data.objects.new(name + "_Foliage", nme)
+        collection.objects.link(nobj)
+        nobj.parent = obj
+        faces = len(bark.faces) + len(needles.faces)
+    else:
+        merged = bark
+        off = len(merged.verts)
+        merged.verts.extend(needles.verts)
+        merged.attr.extend(needles.attr)
+        merged.faces.extend(tuple(i + off for i in f) for f in needles.faces)
+        merged.uvs.extend(needles.uvs)
+        merged.mat.extend(needles.mat)
+        merged.smooth.extend(needles.smooth)
+        me = merged.to_mesh(name, "pine_bark")
+        if bark_mat:
+            me.materials.append(bark_mat)
+            me.materials.append(needle_mat)
+        obj = bpy.data.objects.new(name, me)
+        collection.objects.link(obj)
+        obj.location = location
+        faces = len(merged.faces)
+    return obj, faces
+
+
 # ---------------------------------------------------------------------------
-# Operator
+# Operators
 # ---------------------------------------------------------------------------
 
-class AKAMATSU_OT_generate(bpy.types.Operator):
-    """アカマツ(赤松)を生成"""
-    bl_idname = "mesh.akamatsu_generate"
-    bl_label = "アカマツを生成"
-    bl_options = {'REGISTER', 'UNDO', 'PRESET'}
-
+class AkamatsuTreeProps:
     style: EnumProperty(
         name="スタイル",
         items=(
-            ('NATURAL', "自然樹形", "山や海岸に生える、傘状で不規則な樹冠"),
+            ('NATURAL', "自然樹形", "山や公園に生える、層状の葉の塊をもつ樹形"),
             ('GARDEN', "庭木(仕立て)", "枝先に平たい葉の雲(玉)をつくる日本庭園風"),
         ),
         default='NATURAL',
     )
     seed: IntProperty(name="シード", default=7, min=0)
     height: FloatProperty(name="樹高", default=12.0, min=1.0, max=60.0, unit='LENGTH')
-    trunk_radius: FloatProperty(name="幹の太さ(半径)", default=0.22, min=0.02, max=2.0, unit='LENGTH')
-    lean: FloatProperty(name="傾き(度)", default=12.0, min=0.0, max=60.0)
+    trunk_radius: FloatProperty(name="幹の太さ(半径)", default=0.2, min=0.02, max=2.0, unit='LENGTH')
+    lean: FloatProperty(name="傾き(度)", default=8.0, min=0.0, max=60.0)
     lean_direction: FloatProperty(name="傾く方向(度)", default=30.0, min=0.0, max=360.0)
     trunk_bend: FloatProperty(name="幹の曲がり", default=0.5, min=0.0, max=2.0)
     leaders: IntProperty(name="主幹の分かれ", default=1, min=0, max=4,
                          description="樹冠部で上に伸びる副主幹の数")
-    crown_start: FloatProperty(name="枝下高(比率)", default=0.55, min=0.05, max=0.9,
+    crown_start: FloatProperty(name="枝下高(比率)", default=0.42, min=0.05, max=0.9,
                                description="枝が始まる高さ(樹高に対する比率)")
-    crown_flatness: FloatProperty(name="樹冠の平たさ", default=0.65, min=0.0, max=1.0,
+    crown_flatness: FloatProperty(name="樹冠の平たさ", default=0.2, min=0.0, max=1.0,
                                   description="大きいほど上部の枝も長く、傘状の樹冠になります")
-    branch_count: IntProperty(name="主枝の数", default=22, min=1, max=60)
-    branch_length: FloatProperty(name="主枝の長さ(比率)", default=0.36, min=0.05, max=1.0)
-    branch_droop: FloatProperty(name="枝の垂れ", default=0.5, min=0.0, max=2.0)
-    branch_upturn: FloatProperty(name="枝先の反り上がり", default=0.6, min=0.0, max=2.0)
-    sub_branches: IntProperty(name="小枝の数", default=8, min=0, max=20)
-    dead_stubs: IntProperty(name="枯れ枝の跡", default=6, min=0, max=40)
+    branch_count: IntProperty(name="主枝の数", default=26, min=1, max=60)
+    branch_length: FloatProperty(name="主枝の長さ(比率)", default=0.24, min=0.05, max=1.0)
+    branch_droop: FloatProperty(name="枝の垂れ", default=0.4, min=0.0, max=2.0)
+    branch_upturn: FloatProperty(name="枝先の反り上がり", default=0.7, min=0.0, max=2.0)
+    sub_branches: IntProperty(name="小枝の数", default=6, min=0, max=20)
+    dead_stubs: IntProperty(name="枯れ枝の跡", default=4, min=0, max=40)
     red_bark_height: FloatProperty(name="赤い樹皮の始まり", default=0.35, min=0.0, max=1.0,
                                    description="これより上の幹が赤褐色になります(樹高比)")
 
-    make_needles: BoolProperty(name="針葉を生成", default=True)
+    make_needles: BoolProperty(name="葉を生成", default=True)
+    foliage_mode: EnumProperty(
+        name="葉の作り方",
+        items=(
+            ('CLUMP', "葉の塊(軽量)", "緑の塊とトゲ状の縁で葉を表現。背景・林向き"),
+            ('NEEDLE', "針葉(詳細)", "針葉を1本ずつ生成。近景向き(重い)"),
+        ),
+        default='CLUMP',
+    )
+    clump_size: FloatProperty(name="葉の塊の大きさ", default=0.8, min=0.05, max=5.0, unit='LENGTH')
+    clump_spikes: IntProperty(name="房の針の数", default=28, min=0, max=120,
+                              description="葉の塊から放射状に伸びる針葉束(三角形)の数。輪郭が松らしくなります")
     needle_length: FloatProperty(name="針葉の長さ", default=0.13, min=0.02, max=0.5, unit='LENGTH')
     needles_per_tuft: IntProperty(name="新梢あたりの針葉数", default=16, min=3, max=120)
     shoots_per_tuft: IntProperty(name="房あたりの新梢数", default=4, min=1, max=12,
                                  description="葉の房を構成する若い枝(新梢)の数")
-    foliage_density: FloatProperty(name="葉の密度", default=1.8, min=0.1, max=4.0)
-    foliage_extent: FloatProperty(name="葉の付く範囲", default=0.5, min=0.05, max=1.0,
+    foliage_density: FloatProperty(name="葉の密度", default=0.9, min=0.1, max=4.0)
+    foliage_extent: FloatProperty(name="葉の付く範囲", default=0.65, min=0.05, max=1.0,
                                   description="枝先からどこまで葉が付くか(枝の長さに対する比率)")
 
-    trunk_sides: IntProperty(name="幹の分割数", default=16, min=5, max=64)
-    branch_sides: IntProperty(name="枝の分割数", default=7, min=3, max=32)
+    trunk_sides: IntProperty(name="幹の分割数", default=12, min=5, max=64)
+    branch_sides: IntProperty(name="枝の分割数", default=6, min=3, max=32)
     make_materials: BoolProperty(name="マテリアルを作成", default=True)
     separate_foliage: BoolProperty(name="葉を別オブジェクトに", default=False)
 
-    @classmethod
-    def poll(cls, context):
-        return context.mode == 'OBJECT'
-
-    def draw(self, context):
-        layout = self.layout
+    def draw_tree_props(self, layout):
         layout.use_property_split = True
         layout.use_property_decorate = False
         col = layout.column()
@@ -675,78 +831,133 @@ class AKAMATSU_OT_generate(bpy.types.Operator):
                   "leaders", "red_bark_height", "dead_stubs"):
             box.prop(self, k)
         box = layout.box()
-        box.label(text="枝・樹冠", icon='OUTLINER_OB_CURVES' if hasattr(bpy.types, "Curves") else 'CURVE_DATA')
+        box.label(text="枝・樹冠", icon='CURVE_DATA')
         for k in ("crown_start", "crown_flatness", "branch_count", "branch_length",
                   "branch_droop", "branch_upturn", "sub_branches"):
             box.prop(self, k)
         box = layout.box()
-        box.label(text="針葉", icon='OUTLINER_OB_POINTCLOUD' if hasattr(bpy.types, "PointCloud") else 'PARTICLES')
+        box.label(text="葉", icon='PARTICLES')
         box.prop(self, "make_needles")
         sub = box.column()
         sub.active = self.make_needles
-        for k in ("needle_length", "needles_per_tuft", "shoots_per_tuft", "foliage_density", "foliage_extent"):
+        sub.prop(self, "foliage_mode")
+        if self.foliage_mode == 'CLUMP':
+            keys = ("clump_size", "clump_spikes")
+        else:
+            keys = ("needle_length", "needles_per_tuft", "shoots_per_tuft")
+        for k in keys + ("foliage_density", "foliage_extent"):
             sub.prop(self, k)
         box = layout.box()
         box.label(text="出力", icon='SETTINGS')
         for k in ("trunk_sides", "branch_sides", "make_materials", "separate_foliage"):
             box.prop(self, k)
 
+
+TREE_KEYS = tuple(AkamatsuTreeProps.__annotations__.keys())
+
+
+def _materials(p):
+    if not p.make_materials:
+        return None
+    return (get_material("Akamatsu_Bark", make_bark_material),
+            get_material("Akamatsu_Needles", make_needle_material))
+
+
+class AKAMATSU_OT_generate(AkamatsuTreeProps, bpy.types.Operator):
+    """アカマツ(赤松)を1本生成"""
+    bl_idname = "mesh.akamatsu_generate"
+    bl_label = "アカマツを生成"
+    bl_options = {'REGISTER', 'UNDO', 'PRESET'}
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'OBJECT'
+
+    def draw(self, context):
+        self.draw_tree_props(self.layout)
+
     def execute(self, context):
-        tree = AkamatsuTree(self)
-        bark, needles = tree.build()
-
-        if self.make_materials:
-            bark_mat = make_bark_material("Akamatsu_Bark")
-            needle_mat = make_needle_material("Akamatsu_Needles")
-        else:
-            bark_mat = needle_mat = None
-
-        coll = context.collection
-        loc = context.scene.cursor.location.copy()
         for o in context.selected_objects:
             o.select_set(False)
-
-        if self.separate_foliage or not needles.faces:
-            me = bark.to_mesh("Akamatsu", "pine_bark")
-            obj = bpy.data.objects.new("Akamatsu", me)
-            if bark_mat:
-                me.materials.append(bark_mat)
-                me.materials.append(needle_mat)
-            coll.objects.link(obj)
-            obj.location = loc
-            if needles.faces:
-                for i in range(len(needles.mat)):
-                    needles.mat[i] = 0
-                nme = needles.to_mesh("Akamatsu_Needles", "pine_bark")
-                if needle_mat:
-                    nme.materials.append(needle_mat)
-                nobj = bpy.data.objects.new("Akamatsu_Needles", nme)
-                coll.objects.link(nobj)
-                nobj.parent = obj
-                nobj.select_set(True)
-        else:
-            merged = bark
-            off = len(merged.verts)
-            merged.verts.extend(needles.verts)
-            merged.attr.extend(needles.attr)
-            merged.faces.extend(tuple(i + off for i in f) for f in needles.faces)
-            merged.uvs.extend(needles.uvs)
-            merged.mat.extend(needles.mat)
-            merged.smooth.extend(needles.smooth)
-            me = merged.to_mesh("Akamatsu", "pine_bark")
-            if bark_mat:
-                me.materials.append(bark_mat)
-                me.materials.append(needle_mat)
-            obj = bpy.data.objects.new("Akamatsu", me)
-            coll.objects.link(obj)
-            obj.location = loc
-
+        obj, faces = create_tree_object(context, self, context.collection,
+                                        context.scene.cursor.location.copy(),
+                                        materials=_materials(self))
         obj.select_set(True)
         context.view_layer.objects.active = obj
-        self.report({'INFO'}, "アカマツ: %d 頂点 / %d 面" % (
-            len(bark.verts) + (len(needles.verts) if self.separate_foliage else 0),
-            len(bark.faces) + (len(needles.faces) if self.separate_foliage else 0)))
+        self.report({'INFO'}, "アカマツ: %d 面" % faces)
         return {'FINISHED'}
+
+
+class AKAMATSU_OT_forest(AkamatsuTreeProps, bpy.types.Operator):
+    """アカマツの林(複数の木)を生成。背景用"""
+    bl_idname = "mesh.akamatsu_forest"
+    bl_label = "アカマツの林を生成"
+    bl_options = {'REGISTER', 'UNDO', 'PRESET'}
+
+    tree_count: IntProperty(name="本数", default=12, min=1, max=500)
+    area_x: FloatProperty(name="範囲 X", default=40.0, min=1.0, unit='LENGTH')
+    area_y: FloatProperty(name="範囲 Y", default=20.0, min=1.0, unit='LENGTH')
+    min_spacing: FloatProperty(name="最小間隔", default=4.0, min=0.0, unit='LENGTH')
+    height_variation: FloatProperty(name="樹高のばらつき", default=0.3, min=0.0, max=0.9)
+    lean_max: FloatProperty(name="傾きの最大(度)", default=14.0, min=0.0, max=45.0)
+    forest_seed: IntProperty(name="配置シード", default=1, min=0)
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'OBJECT'
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        box = layout.box()
+        box.label(text="林", icon='OUTLINER_COLLECTION')
+        for k in ("tree_count", "area_x", "area_y", "min_spacing", "height_variation",
+                  "lean_max", "forest_seed"):
+            box.prop(self, k)
+        self.draw_tree_props(layout)
+
+    def execute(self, context):
+        from types import SimpleNamespace
+        rng = random.Random(self.forest_seed)
+        base = {k: getattr(self, k) for k in TREE_KEYS}
+        mats = _materials(self)
+
+        coll = bpy.data.collections.new("Akamatsu_Forest")
+        context.scene.collection.children.link(coll)
+        origin = context.scene.cursor.location.copy()
+
+        placed = []
+        tries = 0
+        while len(placed) < self.tree_count and tries < self.tree_count * 200:
+            tries += 1
+            x = rng.uniform(-0.5, 0.5) * self.area_x
+            y = rng.uniform(-0.5, 0.5) * self.area_y
+            if all((x - a) ** 2 + (y - b) ** 2 >= self.min_spacing ** 2 for a, b in placed):
+                placed.append((x, y))
+
+        total = 0
+        for i, (x, y) in enumerate(placed):
+            p = SimpleNamespace(**base)
+            k = 1.0 + rng.uniform(-self.height_variation, self.height_variation)
+            p.seed = rng.randrange(1 << 30)
+            p.height = self.height * k
+            p.trunk_radius = self.trunk_radius * k
+            p.clump_size = self.clump_size * (0.6 + 0.4 * k)
+            p.lean = rng.uniform(0.0, self.lean_max)
+            p.lean_direction = rng.uniform(0.0, 360.0)
+            p.leaders = rng.choice((0, 1, 1, 2)) if self.leaders else 0
+            obj, faces = create_tree_object(context, p, coll, origin + Vector((x, y, 0.0)),
+                                            name="Akamatsu.%03d" % i, materials=mats)
+            obj.rotation_euler.z = rng.uniform(0.0, math.tau)
+            total += faces
+        self.report({'INFO'}, "アカマツの林: %d 本 / %d 面" % (len(placed), total))
+        return {'FINISHED'}
+
+
+GARDEN_PRESET = dict(style='GARDEN', branch_count=9, crown_start=0.35, lean=22.0, trunk_bend=0.9,
+                     branch_length=0.38, foliage_extent=0.3, needles_per_tuft=16, shoots_per_tuft=7,
+                     foliage_density=1.6, clump_size=0.6, height=5.0, trunk_radius=0.16,
+                     leaders=0, dead_stubs=0)
 
 
 class AKAMATSU_PT_panel(bpy.types.Panel):
@@ -758,32 +969,24 @@ class AKAMATSU_PT_panel(bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
         col = layout.column(align=True)
-        op = col.operator(AKAMATSU_OT_generate.bl_idname, text="自然樹形を生成", icon='OUTLINER_OB_FORCE_FIELD')
+        col.scale_y = 1.3
+        col.operator(AKAMATSU_OT_forest.bl_idname, text="林を生成(背景用)", icon='OUTLINER_COLLECTION')
+        col = layout.column(align=True)
+        op = col.operator(AKAMATSU_OT_generate.bl_idname, text="1本生成(自然樹形)", icon='MESH_CONE')
         op.style = 'NATURAL'
-        op = col.operator(AKAMATSU_OT_generate.bl_idname, text="庭木(仕立て)を生成", icon='OUTLINER_OB_FORCE_FIELD')
-        op.style = 'GARDEN'
-        op.branch_count = 9
-        op.crown_start = 0.35
-        op.lean = 22.0
-        op.trunk_bend = 0.9
-        op.branch_length = 0.38
-        op.foliage_extent = 0.3
-        op.needles_per_tuft = 16
-        op.shoots_per_tuft = 7
-        op.foliage_density = 2.6
-        op.height = 5.0
-        op.trunk_radius = 0.16
-        op.leaders = 0
-        op.dead_stubs = 0
+        op = col.operator(AKAMATSU_OT_generate.bl_idname, text="1本生成(庭木仕立て)", icon='MESH_CONE')
+        for k, v in GARDEN_PRESET.items():
+            setattr(op, k, v)
         layout.label(text="生成後: 左下の「最後の操作を調整」", icon='INFO')
         layout.label(text="パネルで形を調整できます")
 
 
 def menu_func(self, context):
-    self.layout.operator(AKAMATSU_OT_generate.bl_idname, text="アカマツ (赤松)", icon='OUTLINER_OB_FORCE_FIELD')
+    self.layout.operator(AKAMATSU_OT_generate.bl_idname, text="アカマツ (赤松)", icon='MESH_CONE')
+    self.layout.operator(AKAMATSU_OT_forest.bl_idname, text="アカマツの林", icon='OUTLINER_COLLECTION')
 
 
-classes = (AKAMATSU_OT_generate, AKAMATSU_PT_panel)
+classes = (AKAMATSU_OT_generate, AKAMATSU_OT_forest, AKAMATSU_PT_panel)
 
 
 def register():
