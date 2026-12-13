@@ -11,7 +11,7 @@
 bl_info = {
     "name": "Mehishiba Generator (メヒシバ生成)",
     "author": "Claude",
-    "version": (1, 2, 0),
+    "version": (1, 3, 0),
     "blender": (3, 6, 0),
     "location": "View3D > サイドバー (N) > メヒシバ / Add > Mesh > メヒシバ",
     "description": "メヒシバ (Digitaria ciliaris) をプロシージャルに生成します",
@@ -206,6 +206,7 @@ class MehishibaGenerator:
         self.p = props
         self.rng = rng
         self.b = MeshBuilder()
+        self.parts = []  # [(地面の起点, MeshBuilder)] 地面から出る稈 1 本ごと
 
     # ----- 稈 -----------------------------------------------------------
     def culm_path(self, origin, azimuth, length, elev0, elev1, bend_at):
@@ -414,7 +415,10 @@ class MehishibaGenerator:
             elev1 = math.radians(p.ascend_angle + rng.uniform(-12, 8))
             bend_at = lerp(p.decumbency * 0.65, 0.05, erect) * rng.uniform(0.7, 1.2)
             length = p.culm_length * scale * rng.uniform(0.7, 1.1)
+            # 地面から出る稈 1 本 (節からの分枝を含む) を 1 パーツにする
+            self.b = MeshBuilder()
             self.grow_culm(origin.copy(), az, length, elev0, elev1, bend_at, 0, scale)
+            self.parts.append((origin.copy(), self.b))
 
 
 # ---------------------------------------------------------------------------
@@ -480,7 +484,8 @@ def get_materials():
 # オペレーター / UI
 # ---------------------------------------------------------------------------
 
-def build_mesh(props):
+def build_parts(props):
+    """[(地面の起点, MeshBuilder)] を返す。"""
     rng = random.Random(props.seed)
     gen = MehishibaGenerator(props, rng)
     for c in range(max(1, props.clump_count)):
@@ -492,10 +497,15 @@ def build_mesh(props):
         else:
             origin, scale = Vector((0, 0, 0)), 1.0
         gen.grow_clump(origin, scale)
+    return gen.parts
 
-    b = gen.b
-    mesh = bpy.data.meshes.new("Mehishiba")
-    mesh.from_pydata(b.verts, [], b.faces)
+
+def make_mesh(name, b, origin):
+    """MeshBuilder からメッシュを作る。頂点は origin を原点とするローカル座標にする。"""
+    mesh = bpy.data.meshes.new(name)
+    ox, oy, oz = origin
+    verts = [(x - ox, y - oy, z - oz) for x, y, z in b.verts]
+    mesh.from_pydata(verts, [], b.faces)
     mesh.validate(clean_customdata=False)
     if len(mesh.polygons) == len(b.mats):
         mesh.polygons.foreach_set("material_index", b.mats)
@@ -509,19 +519,64 @@ def build_mesh(props):
     return mesh
 
 
-TAG = "mehishiba_generated"
+TAG_ROOT = "mehishiba_root"
+TAG_PART = "mehishiba_culm"
+
+
+def find_root(obj):
+    """選択中が親エンプティでも稈オブジェクトでも、親エンプティを返す。"""
+    if obj is None:
+        return None
+    if obj.get(TAG_ROOT, False):
+        return obj
+    if obj.get(TAG_PART, False) and obj.parent is not None and obj.parent.get(TAG_ROOT, False):
+        return obj.parent
+    return None
 
 
 def is_mehishiba(obj):
-    return obj is not None and obj.type == "MESH" and obj.get(TAG, False)
+    return find_root(obj) is not None
+
+
+def build_children(root, props):
+    """親エンプティの下に、地面から出る稈ごとのオブジェクトを作る。"""
+    collections = list(root.users_collection) or [bpy.context.scene.collection]
+    total = 0
+    for i, (origin, b) in enumerate(build_parts(props)):
+        name = f"{root.name}_稈{i:02d}"
+        obj = bpy.data.objects.new(name, make_mesh(name, b, origin))
+        obj[TAG_PART] = True
+        for col in collections:
+            col.objects.link(obj)
+        obj.parent = root
+        obj.matrix_parent_inverse.identity()
+        obj.location = origin  # 原点 = この稈が地面から出る位置
+        total += len(obj.data.vertices)
+    return total
+
+
+def clear_children(root):
+    for child in [c for c in root.children if c.get(TAG_PART, False)]:
+        mesh = child.data
+        bpy.data.objects.remove(child, do_unlink=True)
+        if mesh is not None and mesh.users == 0:
+            bpy.data.meshes.remove(mesh)
 
 
 def rebuild_object(obj, props):
-    """既存のメヒシバオブジェクトのメッシュを作り直す。"""
-    old = obj.data
-    obj.data = build_mesh(props)
-    if old.users == 0:
-        bpy.data.meshes.remove(old)
+    """既存のメヒシバ (親エンプティごと) を作り直す。"""
+    root = find_root(obj)
+    if root is None:
+        return 0
+    vl = bpy.context.view_layer
+    was_active = vl is not None and find_root(vl.objects.active) is root
+    clear_children(root)
+    total = build_children(root, props)
+    # 稈オブジェクトを選択していた場合は消えるので、親エンプティをアクティブにする
+    if was_active and vl.objects.active is None:
+        vl.objects.active = root
+        root.select_set(True)
+    return total
 
 
 def on_setting_update(self, context):
@@ -599,15 +654,19 @@ class MESH_OT_add_mehishiba(bpy.types.Operator):
         if context.mode != "OBJECT":
             bpy.ops.object.mode_set(mode="OBJECT")
         props = context.scene.mehishiba
-        obj = bpy.data.objects.new("Mehishiba", build_mesh(props))
-        obj[TAG] = True
-        obj.location = context.scene.cursor.location.copy()
-        context.collection.objects.link(obj)
+        root = bpy.data.objects.new("Mehishiba", None)
+        root.empty_display_type = "PLAIN_AXES"
+        root.empty_display_size = 0.1
+        root[TAG_ROOT] = True
+        root.location = context.scene.cursor.location.copy()
+        context.collection.objects.link(root)
+        total = build_children(root, props)
         for o in context.selected_objects:
             o.select_set(False)
-        obj.select_set(True)
-        context.view_layer.objects.active = obj
-        self.report({"INFO"}, f"メヒシバを生成しました ({len(obj.data.vertices)} 頂点)")
+        root.select_set(True)
+        context.view_layer.objects.active = root
+        n = len([c for c in root.children if c.get(TAG_PART, False)])
+        self.report({"INFO"}, f"メヒシバを生成しました (稈 {n} 本 / {total} 頂点)")
         return {"FINISHED"}
 
 
@@ -645,7 +704,7 @@ class VIEW3D_PT_mehishiba(_MehishibaPanel, bpy.types.Panel):
         row.operator(MESH_OT_rebuild_mehishiba.bl_idname, icon=safe_icon("FILE_REFRESH"))
         obj = context.active_object
         if is_mehishiba(obj):
-            layout.label(text=f"編集中: {obj.name}", icon=safe_icon("CHECKMARK"))
+            layout.label(text=f"編集中: {find_root(obj).name}", icon=safe_icon("CHECKMARK"))
         else:
             layout.label(text="メヒシバを選択すると編集できます", icon=safe_icon("INFO"))
         col = layout.column(align=True)
