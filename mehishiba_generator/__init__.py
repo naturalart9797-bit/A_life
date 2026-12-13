@@ -11,7 +11,7 @@
 bl_info = {
     "name": "Mehishiba Generator (メヒシバ生成)",
     "author": "Claude",
-    "version": (1, 1, 1),
+    "version": (1, 2, 0),
     "blender": (3, 6, 0),
     "location": "View3D > サイドバー (N) > メヒシバ / Add > Mesh > メヒシバ",
     "description": "メヒシバ (Digitaria ciliaris) をプロシージャルに生成します",
@@ -27,8 +27,9 @@ from mathutils import Matrix, Vector
 
 UP = Vector((0.0, 0.0, 1.0))
 
-# マテリアル番号
-MAT_CULM, MAT_SHEATH, MAT_LEAF, MAT_SPIKE = range(4)
+# マテリアル番号 (茎・葉鞘・穂は共通の「茎」マテリアル、葉身だけ別)
+MAT_STEM, MAT_LEAF = range(2)
+MAT_CULM = MAT_SHEATH = MAT_SPIKE = MAT_STEM
 
 
 # ---------------------------------------------------------------------------
@@ -260,10 +261,11 @@ class MehishibaGenerator:
             sh_pts = [sample_polyline(pts, cum, lerp(s, sheath_end, k / 5))[0] for k in range(6)]
             # 上端は稈に向かってすぼめ、切り口が見えないようにする
             sh_r = [rr * lerp(1.55, 1.3, k / 5) for k in range(5)] + [rr * 1.02]
-            b.tube(sh_pts, sh_r, MAT_SHEATH, 0.0, 0.4, sides=6, cap_end=False)
+            g_sh = 0.1 + 0.75 * s
+            b.tube(sh_pts, sh_r, MAT_SHEATH, g_sh, g_sh + 0.12, sides=6, cap_end=False)
             # 節のふくらみ
             ring_pts = [node_pt - node_tan * rr * 0.8, node_pt, node_pt + node_tan * rr * 0.8]
-            b.tube(ring_pts, [rr * 1.5, rr * 1.75, rr * 1.5], MAT_SHEATH, 0.0, 0.0, sides=6, cap_end=False)
+            b.tube(ring_pts, [rr * 1.5, rr * 1.75, rr * 1.5], MAT_SHEATH, 0.02, 0.02, sides=6, cap_end=False)
 
             # 葉身 (互生: 180° ずつ回転)
             leaf_az = leaf_phase + i * math.pi + rng.uniform(-0.35, 0.35)
@@ -463,16 +465,14 @@ def _ramp_material(name, stops, roughness, translucent):
 
 
 def get_materials():
+    """マテリアルは 2 つ: 茎 (稈・葉鞘・節・穂) と 葉 (葉身)。
+    どちらも mh_grad 属性 (根元 0 → 先端 1) でグラデーションする。"""
     return [
-        _ramp_material("Mehishiba_Culm", [
-            (0.0, (0.28, 0.06, 0.08)), (0.25, (0.25, 0.22, 0.07)), (0.6, (0.14, 0.30, 0.06)),
-            (1.0, (0.18, 0.33, 0.08))], 0.45, 0.0),
-        _ramp_material("Mehishiba_Sheath", [
-            (0.0, (0.22, 0.07, 0.10)), (0.4, (0.12, 0.26, 0.06))], 0.55, 0.15),
+        _ramp_material("Mehishiba_Stem", [
+            (0.0, (0.30, 0.07, 0.12)), (0.22, (0.26, 0.20, 0.08)), (0.55, (0.15, 0.30, 0.07)),
+            (1.0, (0.30, 0.42, 0.12))], 0.5, 0.1),
         _ramp_material("Mehishiba_Leaf", [
             (0.0, (0.08, 0.22, 0.04)), (0.7, (0.13, 0.32, 0.05)), (1.0, (0.30, 0.33, 0.10))], 0.5, 0.3),
-        _ramp_material("Mehishiba_Spikelet", [
-            (0.0, (0.30, 0.10, 0.22)), (0.45, (0.22, 0.34, 0.10)), (1.0, (0.36, 0.48, 0.14))], 0.55, 0.15),
     ]
 
 
