@@ -2,7 +2,7 @@
 """メヒシバ (Digitaria ciliaris) をプロシージャルに生成する Blender アドオン。
 
 特徴:
-  - 根元から分げつして地を這い (匍匐)、節から根を下ろし、先で立ち上がる稈
+  - 根元から分げつして地を這い (匍匐)、先で立ち上がる稈
   - 互生する葉鞘と、波打つ縁を持つ線状披針形の葉身
   - 稈の先に掌状 (指状) に広がる総状花序と、2 列に並ぶ小穂
   - 複数株を散布して群生を作る機能
@@ -11,9 +11,9 @@
 bl_info = {
     "name": "Mehishiba Generator (メヒシバ生成)",
     "author": "Claude",
-    "version": (1, 0, 1),
+    "version": (1, 1, 0),
     "blender": (3, 6, 0),
-    "location": "View3D > Add > Mesh > メヒシバ / サイドバー > メヒシバ",
+    "location": "View3D > サイドバー (N) > メヒシバ / Add > Mesh > メヒシバ",
     "description": "メヒシバ (Digitaria ciliaris) をプロシージャルに生成します",
     "category": "Add Mesh",
 }
@@ -22,13 +22,13 @@ import math
 import random
 
 import bpy
-from bpy.props import BoolProperty, FloatProperty, IntProperty
+from bpy.props import BoolProperty, FloatProperty, IntProperty, PointerProperty
 from mathutils import Matrix, Vector
 
 UP = Vector((0.0, 0.0, 1.0))
 
 # マテリアル番号
-MAT_CULM, MAT_SHEATH, MAT_LEAF, MAT_SPIKE, MAT_ROOT = range(5)
+MAT_CULM, MAT_SHEATH, MAT_LEAF, MAT_SPIKE = range(4)
 
 
 # ---------------------------------------------------------------------------
@@ -152,17 +152,20 @@ class MeshBuilder:
     def ribbon(self, points, widths, wvecs, nvecs, fold, mat, wave_amp=0.0, wave_freq=0.0):
         """3 頂点断面 (左縁・中肋・右縁) の葉身。fold で V 字に折れる。"""
         n = len(points)
+        if not isinstance(fold, (list, tuple)):
+            fold = [fold] * n
         rows = []
         for i in range(n):
             t = i / (n - 1)
             hw = widths[i] * 0.5
+            wa = wave_amp * smoothstep(0.1, 0.3, t)  # 付け根は波打たせない
             p = points[i]
             w = wvecs[i]
             nv = nvecs[i]
-            wl = math.sin(t * wave_freq * math.pi * 2.0) * wave_amp * widths[i]
-            wr = math.sin(t * wave_freq * math.pi * 2.0 + 1.7) * wave_amp * widths[i]
-            left = p - w * hw + nv * (hw * fold + wl)
-            right = p + w * hw + nv * (hw * fold + wr)
+            wl = math.sin(t * wave_freq * math.pi * 2.0) * wa * widths[i]
+            wr = math.sin(t * wave_freq * math.pi * 2.0 + 1.7) * wa * widths[i]
+            left = p - w * hw + nv * (hw * fold[i] + wl)
+            right = p + w * hw + nv * (hw * fold[i] + wr)
             rows.append((self._v(left, t), self._v(p, t), self._v(right, t)))
         for i in range(n - 1):
             a, b = rows[i], rows[i + 1]
@@ -255,7 +258,8 @@ class MehishibaGenerator:
             # 葉鞘
             sheath_end = s + (s_next - s) * p.sheath_ratio
             sh_pts = [sample_polyline(pts, cum, lerp(s, sheath_end, k / 5))[0] for k in range(6)]
-            sh_r = [rr * lerp(1.55, 1.3, k / 5) for k in range(6)]
+            # 上端は稈に向かってすぼめ、切り口が見えないようにする
+            sh_r = [rr * lerp(1.55, 1.3, k / 5) for k in range(5)] + [rr * 1.02]
             b.tube(sh_pts, sh_r, MAT_SHEATH, 0.0, 0.4, sides=6, cap_end=False)
             # 節のふくらみ
             ring_pts = [node_pt - node_tan * rr * 0.8, node_pt, node_pt + node_tan * rr * 0.8]
@@ -267,11 +271,8 @@ class MehishibaGenerator:
             rel = (i + 0.5) / len(nodes)
             leaf_len = p.leaf_length * scale * (0.45 + 0.55 * math.sin(math.pi * min(1.0, rel * 1.15)))
             leaf_len *= rng.uniform(0.85, 1.12)
-            self.grow_leaf(top_pt, top_tan, leaf_az, leaf_len, p.leaf_width * scale * rng.uniform(0.85, 1.1))
-
-            # 節から根を下ろす (地面付近の節のみ)
-            if p.roots and node_pt.z < r * 3.5 + 0.004 and s > 0.0:
-                self.grow_roots(node_pt, scale)
+            self.grow_leaf(top_pt, top_tan, leaf_az, leaf_len, p.leaf_width * scale * rng.uniform(0.85, 1.1),
+                           rr * 1.3)
 
             # 分げつ (下部の節から枝分かれ)
             if depth < p.branch_depth and 0 < i < len(nodes) * 0.6 and rng.random() < p.branch_chance:
@@ -288,7 +289,7 @@ class MehishibaGenerator:
             self.grow_inflorescence(pts, cum, length, scale)
 
     # ----- 葉 -----------------------------------------------------------
-    def grow_leaf(self, base, culm_tan, leaf_az, length, width):
+    def grow_leaf(self, base, culm_tan, leaf_az, length, width, base_r=0.0):
         p, rng, b = self.p, self.rng, self.b
         u = any_perpendicular(culm_tan)
         v = culm_tan.cross(u)
@@ -297,10 +298,13 @@ class MehishibaGenerator:
         d = (culm_tan * math.cos(ang) + out * math.sin(ang)).normalized()
         w = culm_tan.cross(out).normalized()
 
-        steps = 18
+        steps = 24
         ds = length / steps
-        pts, ws, ns, widths = [], [], [], []
-        pos = base.copy()
+        pts, ws, ns, widths, folds = [], [], [], [], []
+        # 葉鞘の表面 (葉の出る側) から始める
+        pos = base + out * base_r * 0.6
+        # 付け根の幅は葉鞘の太さ程度にそろえる
+        wf0 = min(0.8, max(0.15, base_r * 2.2 / max(width, 1e-6)))
         twist = rng.uniform(-1.0, 1.0) * p.leaf_twist
         for i in range(steps + 1):
             t = i / steps
@@ -309,35 +313,23 @@ class MehishibaGenerator:
             pts.append(pos.copy())
             ws.append(w.copy())
             ns.append(nrm)
-            if t < 0.18:
-                wf = 0.5 + 0.5 * math.sin(t / 0.18 * math.pi * 0.5)
+            # 葉の付け根は細く絞り、葉鞘から滑らかにつながる (角張らせない)
+            # 付け根から緩やかに広がり (最大幅は 40% 付近)、先端へ細く尖る
+            if t < 0.4:
+                wf = lerp(wf0, 1.0, math.sin(t / 0.4 * math.pi * 0.5) ** 1.5)
             else:
-                wf = ((1.0 - t) / 0.82) ** 0.75
+                wf = ((1.0 - t) / 0.6) ** 0.8
             widths.append(max(width * wf, width * 0.01))
+            # 付け根は平らにし、先へ行くほど V 字の折れを付ける
+            folds.append(p.leaf_fold * smoothstep(0.0, 0.3, t))
             # 重力による垂れ (先ほど強い)
-            d = (d - UP * (p.leaf_droop * ds / max(length, 1e-6) * (0.4 + 1.6 * t) * 1.6)).normalized()
-            w = rotate(w, d, twist / steps)
+            d = (d - UP * (p.leaf_droop * ds / max(length, 1e-6) * (0.1 + 1.9 * t) * 1.6)).normalized()
+            w = rotate(w, d, twist / steps * smoothstep(0.0, 0.3, t))
             pos = pos + d * ds
             if pos.z < 0.002:
                 pos.z = 0.002
-        b.ribbon(pts, widths, ws, ns, p.leaf_fold, MAT_LEAF,
+        b.ribbon(pts, widths, ws, ns, folds, MAT_LEAF,
                  wave_amp=p.leaf_wave * 0.12, wave_freq=rng.uniform(4.0, 7.0))
-
-    # ----- 根 -----------------------------------------------------------
-    def grow_roots(self, at, scale):
-        rng, b = self.rng, self.b
-        for _ in range(rng.randint(2, 4)):
-            az = rng.uniform(0, 2 * math.pi)
-            ln = rng.uniform(0.012, 0.035) * scale
-            pts = []
-            pos = at.copy()
-            d = Vector((math.cos(az) * 0.6, math.sin(az) * 0.6, -0.8)).normalized()
-            for k in range(6):
-                pts.append(pos.copy())
-                d = (d + Vector((rng.uniform(-.3, .3), rng.uniform(-.3, .3), -0.15))).normalized()
-                pos = pos + d * (ln / 5)
-            b.tube(pts, [self.p.culm_radius * 0.35 * lerp(1.0, 0.3, k / 5) for k in range(6)],
-                   MAT_ROOT, 0.0, 1.0, sides=4)
 
     # ----- 花序 ---------------------------------------------------------
     def grow_inflorescence(self, pts, cum, culm_len, scale):
@@ -477,8 +469,6 @@ def get_materials():
             (0.0, (0.08, 0.22, 0.04)), (0.7, (0.13, 0.32, 0.05)), (1.0, (0.30, 0.33, 0.10))], 0.5, 0.3),
         _ramp_material("Mehishiba_Spikelet", [
             (0.0, (0.30, 0.10, 0.22)), (0.45, (0.22, 0.34, 0.10)), (1.0, (0.36, 0.48, 0.14))], 0.55, 0.15),
-        _ramp_material("Mehishiba_Root", [
-            (0.0, (0.55, 0.48, 0.38)), (1.0, (0.75, 0.70, 0.60))], 0.8, 0.0),
     ]
 
 
@@ -486,7 +476,7 @@ def get_materials():
 # オペレーター / UI
 # ---------------------------------------------------------------------------
 
-def build_object(context, props):
+def build_mesh(props):
     rng = random.Random(props.seed)
     gen = MehishibaGenerator(props, rng)
     for c in range(max(1, props.clump_count)):
@@ -512,15 +502,30 @@ def build_object(context, props):
     for m in get_materials():
         mesh.materials.append(m)
     mesh.update()
+    return mesh
 
-    obj = bpy.data.objects.new("Mehishiba", mesh)
-    obj.location = context.scene.cursor.location.copy()
-    context.collection.objects.link(obj)
-    for o in context.selected_objects:
-        o.select_set(False)
-    obj.select_set(True)
-    context.view_layer.objects.active = obj
-    return obj
+
+TAG = "mehishiba_generated"
+
+
+def is_mehishiba(obj):
+    return obj is not None and obj.type == "MESH" and obj.get(TAG, False)
+
+
+def rebuild_object(obj, props):
+    """既存のメヒシバオブジェクトのメッシュを作り直す。"""
+    old = obj.data
+    obj.data = build_mesh(props)
+    if old.users == 0:
+        bpy.data.meshes.remove(old)
+
+
+def on_setting_update(self, context):
+    if not self.auto_update:
+        return
+    obj = context.view_layer.objects.active if context.view_layer else None
+    if is_mehishiba(obj) and obj.mode == "OBJECT":
+        rebuild_object(obj, self)
 
 
 def safe_icon(*names):
@@ -535,116 +540,181 @@ def safe_icon(*names):
     return "NONE"
 
 
+def _F(name, default, mn, mx, **kw):
+    return FloatProperty(name=name, default=default, min=mn, max=mx, update=on_setting_update, **kw)
+
+
+def _I(name, default, mn, mx, **kw):
+    return IntProperty(name=name, default=default, min=mn, max=mx, update=on_setting_update, **kw)
+
+
+class MehishibaSettings(bpy.types.PropertyGroup):
+    auto_update: BoolProperty(name="自動更新", default=True,
+                              description="値を変えると、選択中のメヒシバをその場で作り直す")
+
+    seed: _I("シード", 7, 0, 100000)
+    clump_count: _I("株数", 1, 1, 60)
+    scatter_radius: _F("散布半径", 0.5, 0.0, 10.0, unit="LENGTH")
+
+    culm_count: _I("稈の数 (分げつ)", 9, 1, 40)
+    culm_length: _F("稈の長さ", 0.48, 0.05, 2.0, unit="LENGTH")
+    culm_radius: _F("稈の太さ (半径)", 0.0011, 0.0002, 0.01, unit="LENGTH", precision=4)
+    decumbency: _F("匍匐の度合い", 0.6, 0.0, 1.0, description="0 で直立、1 で地を這う稈が多くなる")
+    ascend_angle: _F("立ち上がり角度", 62.0, 5.0, 90.0)
+    wander: _F("曲がりのゆらぎ", 0.35, 0.0, 2.0)
+    node_count: _I("節の数", 6, 2, 14)
+    sheath_ratio: _F("葉鞘の長さ (節間比)", 0.7, 0.1, 1.0)
+    branch_chance: _F("節からの分枝確率", 0.3, 0.0, 1.0)
+    branch_depth: _I("分枝の深さ", 1, 0, 2)
+
+    leaf_length: _F("葉の長さ", 0.16, 0.01, 0.5, unit="LENGTH")
+    leaf_width: _F("葉の幅", 0.009, 0.001, 0.04, unit="LENGTH", precision=4)
+    leaf_angle: _F("葉の開き角度", 38.0, 0.0, 90.0)
+    leaf_droop: _F("葉の垂れ", 1.1, 0.0, 4.0)
+    leaf_fold: _F("葉の折れ (V字)", 0.25, -1.0, 1.0)
+    leaf_twist: _F("葉のねじれ", 0.8, 0.0, 6.0)
+    leaf_wave: _F("葉縁の波打ち", 0.35, 0.0, 1.5)
+
+    inflorescence: BoolProperty(name="花序を付ける", default=True, update=on_setting_update)
+    raceme_count: _I("穂の本数", 6, 1, 14)
+    raceme_length: _F("穂の長さ", 0.1, 0.01, 0.3, unit="LENGTH")
+    raceme_spread: _F("穂の開き角度", 32.0, 0.0, 90.0)
+    raceme_droop: _F("穂の垂れ", 0.6, 0.0, 3.0)
+    whorl_gap: _F("下段の穂の間隔", 0.012, 0.0, 0.06, unit="LENGTH", precision=4)
+    spikelet_length: _F("小穂の長さ", 0.0032, 0.0005, 0.012, unit="LENGTH", precision=4)
+    spikelet_spacing: _F("小穂の間隔 (長さ比)", 0.55, 0.2, 2.0)
+
+
 class MESH_OT_add_mehishiba(bpy.types.Operator):
-    """メヒシバ (Digitaria ciliaris) を生成"""
+    """サイドバーの設定で新しいメヒシバを生成"""
     bl_idname = "mesh.add_mehishiba"
-    bl_label = "メヒシバ"
-    bl_options = {"REGISTER", "UNDO", "PRESET"}
-
-    seed: IntProperty(name="シード", default=7, min=0)
-    clump_count: IntProperty(name="株数", default=1, min=1, max=60)
-    scatter_radius: FloatProperty(name="散布半径", default=0.5, min=0.0, max=10.0, unit="LENGTH")
-
-    culm_count: IntProperty(name="稈の数 (分げつ)", default=9, min=1, max=40)
-    culm_length: FloatProperty(name="稈の長さ", default=0.48, min=0.05, max=2.0, unit="LENGTH")
-    culm_radius: FloatProperty(name="稈の太さ (半径)", default=0.0011, min=0.0002, max=0.01,
-                               unit="LENGTH", precision=4)
-    decumbency: FloatProperty(name="匍匐の度合い", default=0.6, min=0.0, max=1.0,
-                              description="0 で直立、1 で地を這う稈が多くなる")
-    ascend_angle: FloatProperty(name="立ち上がり角度", default=62.0, min=5.0, max=90.0)
-    wander: FloatProperty(name="曲がりのゆらぎ", default=0.35, min=0.0, max=2.0)
-    node_count: IntProperty(name="節の数", default=6, min=2, max=14)
-    sheath_ratio: FloatProperty(name="葉鞘の長さ (節間比)", default=0.7, min=0.1, max=1.0)
-    branch_chance: FloatProperty(name="節からの分枝確率", default=0.3, min=0.0, max=1.0)
-    branch_depth: IntProperty(name="分枝の深さ", default=1, min=0, max=2)
-    roots: BoolProperty(name="節から根を出す", default=True)
-
-    leaf_length: FloatProperty(name="葉の長さ", default=0.16, min=0.01, max=0.5, unit="LENGTH")
-    leaf_width: FloatProperty(name="葉の幅", default=0.009, min=0.001, max=0.04, unit="LENGTH", precision=4)
-    leaf_angle: FloatProperty(name="葉の開き角度", default=38.0, min=0.0, max=90.0)
-    leaf_droop: FloatProperty(name="葉の垂れ", default=1.1, min=0.0, max=4.0)
-    leaf_fold: FloatProperty(name="葉の折れ (V字)", default=0.25, min=-1.0, max=1.0)
-    leaf_twist: FloatProperty(name="葉のねじれ", default=0.8, min=0.0, max=6.0)
-    leaf_wave: FloatProperty(name="葉縁の波打ち", default=0.35, min=0.0, max=1.5)
-
-    inflorescence: BoolProperty(name="花序を付ける", default=True)
-    raceme_count: IntProperty(name="穂の本数", default=6, min=1, max=14)
-    raceme_length: FloatProperty(name="穂の長さ", default=0.1, min=0.01, max=0.3, unit="LENGTH")
-    raceme_spread: FloatProperty(name="穂の開き角度", default=32.0, min=0.0, max=90.0)
-    raceme_droop: FloatProperty(name="穂の垂れ", default=0.6, min=0.0, max=3.0)
-    whorl_gap: FloatProperty(name="下段の穂の間隔", default=0.012, min=0.0, max=0.06,
-                             unit="LENGTH", precision=4)
-    spikelet_length: FloatProperty(name="小穂の長さ", default=0.0032, min=0.0005, max=0.012,
-                                   unit="LENGTH", precision=4)
-    spikelet_spacing: FloatProperty(name="小穂の間隔 (長さ比)", default=0.55, min=0.2, max=2.0)
-
-    def draw(self, context):
-        layout = self.layout
-        col = layout.column(align=True)
-        col.prop(self, "seed")
-        col.prop(self, "clump_count")
-        if self.clump_count > 1:
-            col.prop(self, "scatter_radius")
-
-        box = layout.box()
-        box.label(text="稈 (茎)", icon=safe_icon("OUTLINER_OB_CURVE", "CURVE_DATA"))
-        c = box.column(align=True)
-        for name in ("culm_count", "culm_length", "culm_radius", "decumbency", "ascend_angle",
-                     "wander", "node_count", "sheath_ratio", "branch_chance", "branch_depth"):
-            c.prop(self, name)
-        box.prop(self, "roots")
-
-        box = layout.box()
-        box.label(text="葉", icon=safe_icon("OUTLINER_OB_HAIR", "STRANDS", "OUTLINER_OB_CURVES"))
-        c = box.column(align=True)
-        for name in ("leaf_length", "leaf_width", "leaf_angle", "leaf_droop", "leaf_fold",
-                     "leaf_twist", "leaf_wave"):
-            c.prop(self, name)
-
-        box = layout.box()
-        box.prop(self, "inflorescence")
-        c = box.column(align=True)
-        c.enabled = self.inflorescence
-        for name in ("raceme_count", "raceme_length", "raceme_spread", "raceme_droop",
-                     "whorl_gap", "spikelet_length", "spikelet_spacing"):
-            c.prop(self, name)
+    bl_label = "メヒシバを生成"
+    bl_options = {"UNDO"}
 
     def execute(self, context):
         if context.mode != "OBJECT":
             bpy.ops.object.mode_set(mode="OBJECT")
-        obj = build_object(context, self)
+        props = context.scene.mehishiba
+        obj = bpy.data.objects.new("Mehishiba", build_mesh(props))
+        obj[TAG] = True
+        obj.location = context.scene.cursor.location.copy()
+        context.collection.objects.link(obj)
+        for o in context.selected_objects:
+            o.select_set(False)
+        obj.select_set(True)
+        context.view_layer.objects.active = obj
         self.report({"INFO"}, f"メヒシバを生成しました ({len(obj.data.vertices)} 頂点)")
         return {"FINISHED"}
 
 
-class VIEW3D_PT_mehishiba(bpy.types.Panel):
-    bl_label = "メヒシバ生成"
+class MESH_OT_rebuild_mehishiba(bpy.types.Operator):
+    """選択中のメヒシバを現在の設定で作り直す"""
+    bl_idname = "mesh.rebuild_mehishiba"
+    bl_label = "選択中を更新"
+    bl_options = {"UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return is_mehishiba(context.active_object) and context.mode == "OBJECT"
+
+    def execute(self, context):
+        rebuild_object(context.active_object, context.scene.mehishiba)
+        return {"FINISHED"}
+
+
+class _MehishibaPanel:
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_category = "メヒシバ"
 
+
+class VIEW3D_PT_mehishiba(_MehishibaPanel, bpy.types.Panel):
+    bl_label = "メヒシバ生成"
+
     def draw(self, context):
         layout = self.layout
-        layout.operator(MESH_OT_add_mehishiba.bl_idname, text="メヒシバを生成", icon=safe_icon("OUTLINER_OB_HAIR", "STRANDS", "OUTLINER_OB_CURVES"))
-        layout.label(text="生成後、左下の「調整」パネル")
-        layout.label(text="(F9) でパラメータを変更できます")
+        st = context.scene.mehishiba
+        layout.operator(MESH_OT_add_mehishiba.bl_idname, text="新規生成",
+                        icon=safe_icon("ADD"))
+        row = layout.row(align=True)
+        row.prop(st, "auto_update", toggle=True)
+        row.operator(MESH_OT_rebuild_mehishiba.bl_idname, icon=safe_icon("FILE_REFRESH"))
+        obj = context.active_object
+        if is_mehishiba(obj):
+            layout.label(text=f"編集中: {obj.name}", icon=safe_icon("CHECKMARK"))
+        else:
+            layout.label(text="メヒシバを選択すると編集できます", icon=safe_icon("INFO"))
+        col = layout.column(align=True)
+        col.prop(st, "seed")
+        col.prop(st, "clump_count")
+        if st.clump_count > 1:
+            col.prop(st, "scatter_radius")
+
+
+class VIEW3D_PT_mehishiba_culm(_MehishibaPanel, bpy.types.Panel):
+    bl_label = "稈 (茎)"
+    bl_parent_id = "VIEW3D_PT_mehishiba"
+
+    def draw(self, context):
+        c = self.layout.column(align=True)
+        for name in ("culm_count", "culm_length", "culm_radius", "decumbency", "ascend_angle",
+                     "wander", "node_count", "sheath_ratio", "branch_chance", "branch_depth"):
+            c.prop(context.scene.mehishiba, name)
+
+
+class VIEW3D_PT_mehishiba_leaf(_MehishibaPanel, bpy.types.Panel):
+    bl_label = "葉"
+    bl_parent_id = "VIEW3D_PT_mehishiba"
+
+    def draw(self, context):
+        c = self.layout.column(align=True)
+        for name in ("leaf_length", "leaf_width", "leaf_angle", "leaf_droop", "leaf_fold",
+                     "leaf_twist", "leaf_wave"):
+            c.prop(context.scene.mehishiba, name)
+
+
+class VIEW3D_PT_mehishiba_flower(_MehishibaPanel, bpy.types.Panel):
+    bl_label = "花序 (穂)"
+    bl_parent_id = "VIEW3D_PT_mehishiba"
+
+    def draw_header(self, context):
+        self.layout.prop(context.scene.mehishiba, "inflorescence", text="")
+
+    def draw(self, context):
+        st = context.scene.mehishiba
+        c = self.layout.column(align=True)
+        c.enabled = st.inflorescence
+        for name in ("raceme_count", "raceme_length", "raceme_spread", "raceme_droop",
+                     "whorl_gap", "spikelet_length", "spikelet_spacing"):
+            c.prop(st, name)
 
 
 def menu_func(self, context):
-    self.layout.operator(MESH_OT_add_mehishiba.bl_idname, text="メヒシバ", icon=safe_icon("OUTLINER_OB_HAIR", "STRANDS", "OUTLINER_OB_CURVES"))
+    self.layout.operator(MESH_OT_add_mehishiba.bl_idname, text="メヒシバ",
+                         icon=safe_icon("OUTLINER_OB_HAIR", "STRANDS", "OUTLINER_OB_CURVES"))
 
 
-classes = (MESH_OT_add_mehishiba, VIEW3D_PT_mehishiba)
+classes = (
+    MehishibaSettings,
+    MESH_OT_add_mehishiba,
+    MESH_OT_rebuild_mehishiba,
+    VIEW3D_PT_mehishiba,
+    VIEW3D_PT_mehishiba_culm,
+    VIEW3D_PT_mehishiba_leaf,
+    VIEW3D_PT_mehishiba_flower,
+)
 
 
 def register():
     for c in classes:
         bpy.utils.register_class(c)
+    bpy.types.Scene.mehishiba = PointerProperty(type=MehishibaSettings)
     bpy.types.VIEW3D_MT_mesh_add.append(menu_func)
 
 
 def unregister():
     bpy.types.VIEW3D_MT_mesh_add.remove(menu_func)
+    del bpy.types.Scene.mehishiba
     for c in reversed(classes):
         bpy.utils.unregister_class(c)
 
