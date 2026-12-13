@@ -18,7 +18,7 @@
 bl_info = {
     "name": "Dry Grass Generator (チガヤ)",
     "author": "A_life",
-    "version": (3, 2, 0),
+    "version": (3, 3, 0),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > 乾燥草",
     "description": "秋のチガヤのような草を 1 株ずつ軽いメッシュで生成する。色はサイドバーのグラデーションで設定",
@@ -198,8 +198,8 @@ class MeshBuilder:
 
 
 def build_mesh(s):
+    """1 株を作る。地面から出る芽 (茎) ごとに [(地面での位置, MeshBuilder)] を返す。"""
     rng = random.Random(s.seed)
-    mb = MeshBuilder()
     wa = math.radians(s.wind_dir)
     wind = Vector((math.cos(wa), math.sin(wa), 0.0)) * s.wind
     spread = math.radians(s.spread)
@@ -221,7 +221,7 @@ def build_mesh(s):
         plane = rng.uniform(0.0, math.pi)  # 葉が左右交互に並ぶ面の向き
         sheath = s.height * s.sheath * lerp(1.0, rng.uniform(0.6, 1.4), v)
         shoots.append({"pos": pos, "axis": axis, "plane": plane, "vigor": rng.uniform(0.6, 1.0),
-                       "sheath": sheath, "k": 0})
+                       "sheath": sheath, "k": 0, "mb": MeshBuilder()})
     for b in range(s.blade_count):
         sh = shoots[b % len(shoots)] if b < len(shoots) else rng.choice(shoots)
         k = sh["k"]
@@ -258,9 +258,10 @@ def build_mesh(s):
         # 色のずれ: 外側の古い葉ほど先へずれる (= 紅葉・枯れが進んで見える)
         rand = min(0.5, max(-0.5, rng.uniform(-0.3, 0.3) + (age - 0.6) * 0.5))
         side0 = UP.cross(out)
+        mb = sh["mb"]
         mb.pick = rng.random()
         mb.add_leaf(pts, widths, folds, side0, s.twist * rng.uniform(-1.0, 1.0) * 2.0, rand, 1.0 if dead else 0.0)
-    return mb
+    return [(sh["pos"], sh["mb"]) for sh in shoots if sh["mb"].faces]
 
 
 # ---------------------------------------------------------------------------
@@ -454,26 +455,49 @@ def draw_material_controls(layout):
 # Blender オブジェクト
 # ---------------------------------------------------------------------------
 
-def create_grass(context, s):
-    """1 株を 1 つのメッシュオブジェクトとして作り、3D カーソルの位置に置いて選択する。"""
-    mb = build_mesh(s)
-    me = bpy.data.meshes.new("Chigaya")
-    me.from_pydata([tuple(v) for v in mb.verts], [], mb.faces)
+def _stem_object(name, pos, mb):
+    """芽 1 本ぶんのメッシュオブジェクト。原点はその芽が地面から出る位置。"""
+    me = bpy.data.meshes.new(name)
+    me.from_pydata([tuple(v - pos) for v in mb.verts], [], mb.faces)
     me.polygons.foreach_set("use_smooth", [True] * len(mb.faces))
-    for name, values in mb.attrs.items():
-        me.attributes.new(name, "FLOAT", "POINT").data.foreach_set("value", values)
+    for attr_name, values in mb.attrs.items():
+        me.attributes.new(attr_name, "FLOAT", "POINT").data.foreach_set("value", values)
     me.materials.append(get_material())
     me.update()
-    obj = bpy.data.objects.new("Chigaya", me)
-    obj["grass_seed"] = s.seed  # どのシードで作ったかを残しておく
+    obj = bpy.data.objects.new(name, me)
+    obj.location = pos
+    return obj
+
+
+def create_grass(context, s):
+    """1 株を作り、3D カーソルの位置に置いて選択する。
+
+    地面から出る芽 (茎) ごとに 1 オブジェクトに分け、原点をそれぞれが地面から出る位置にする
+    (風で揺らすときに茎ごとに根元を軸に回せるように)。
+    全部の茎は株の位置に置いた空オブジェクト「Chigaya」の子になるので、株ごと動かせる。
+    戻り値: (親の空オブジェクト, 茎オブジェクトのリスト)
+    """
+    stems = build_mesh(s)
     collection = context.collection or context.scene.collection
-    collection.objects.link(obj)
-    obj.location = context.scene.cursor.location
+    root = bpy.data.objects.new("Chigaya", None)
+    root.empty_display_type = "PLAIN_AXES"
+    root.empty_display_size = max(0.02, s.height * 0.1)
+    root["grass_seed"] = s.seed  # どのシードで作ったかを残しておく
+    root.location = context.scene.cursor.location
+    collection.objects.link(root)
+    objs = []
+    for i, (pos, mb) in enumerate(stems, 1):
+        obj = _stem_object(f"Chigaya_Stem_{i:02d}", pos, mb)
+        obj.parent = root  # 親は単位行列なので、location はそのまま株の中での位置になる
+        collection.objects.link(obj)
+        objs.append(obj)
     for o in context.selected_objects:
         o.select_set(False)
-    obj.select_set(True)
-    context.view_layer.objects.active = obj
-    return obj
+    root.select_set(True)
+    for o in objs:
+        o.select_set(True)
+    context.view_layer.objects.active = root
+    return root, objs
 
 
 # ---------------------------------------------------------------------------
@@ -508,8 +532,9 @@ class DRYGRASS_OT_add(bpy.types.Operator):
         s = context.scene.dry_grass
         if s.random_seed:
             s.seed = random.randint(0, 999_999)
-        obj = create_grass(context, s)
-        self.report({"INFO"}, f"チガヤを生成しました (シード {s.seed}、{len(obj.data.vertices):,} 頂点)")
+        root, stems = create_grass(context, s)
+        verts = sum(len(o.data.vertices) for o in stems)
+        self.report({"INFO"}, f"チガヤを生成しました (シード {s.seed}、茎 {len(stems)} 本、{verts:,} 頂点)")
         return {"FINISHED"}
 
 
@@ -637,8 +662,9 @@ def _cli(argv):
             bpy.data.objects.remove(obj, do_unlink=True)
 
     s = default_settings(**{k: getattr(args, k) for k in SETTINGS})
-    obj = create_grass(bpy.context, s)
-    print(f"[dry_grass] {obj.name}: {len(obj.data.vertices):,} 頂点, {len(obj.data.polygons):,} 面")
+    root, stems = create_grass(bpy.context, s)
+    verts = sum(len(o.data.vertices) for o in stems)
+    print(f"[dry_grass] {root.name}: 茎 {len(stems)} 本, {verts:,} 頂点")
 
     if args.render:
         setup_preview(bpy.context.scene, s.height, samples=args.samples, close=args.close)
