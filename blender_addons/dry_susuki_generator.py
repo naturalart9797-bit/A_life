@@ -16,7 +16,7 @@
 bl_info = {
     "name": "ススキ生成 (晩夏)",
     "author": "A_life",
-    "version": (3, 0, 1),
+    "version": (3, 1, 0),
     "blender": (3, 6, 0),
     "location": "3Dビュー > サイドバー(N) > ススキ",
     "description": "晩夏のススキの株(茎・葉・穂)を手続き生成",
@@ -567,7 +567,8 @@ def build_head(ctx, parts, rng, start, d0, length, r_axis, bend_dir):
                 b.strand(pa, rand_perp(adir, rng), hair_w * 0.6, spk_col, rach_col)
 
 
-def build_basal_leaves(ctx, parts):
+def build_basal_leaves(ctx, units):
+    """根元から直接出る葉。1枚ずつ別ユニット(地面の付け根が原点)"""
     s = ctx.s
     rng = random.Random(s.seed * 31337 + 5)
     for i in range(s.basal_leaf_count):
@@ -583,14 +584,18 @@ def build_basal_leaves(ctx, parts):
         w = s.leaf_width * rng.uniform(0.9, 1.3)
         # 短い鞘
         sheath = [base + d * (0.05 * j / 3) for j in range(4)]
-        build_leaf(ctx, parts["leaf"], rng, sheath, w * 0.35, d, L, w,
+        b = Builder(0)
+        build_leaf(ctx, b, rng, sheath, w * 0.35, d, L, w,
                    s.leaf_droop * rng.uniform(0.9, 1.6) * (1 + 0.6 * deadness),
                    True, deadness, -outward)
+        units.append(("Leaf", i, base.copy(), b))
 
 
 def generate(s):
+    """地面から出る単位(茎1本+その葉+穂 / 根元の葉1枚)ごとのリストを返す。
+    [(種類, 番号, 地面の付け根位置, Builder)]"""
     ctx = Ctx(s)
-    parts = {"stem": Builder(0), "leaf": Builder(1), "head": Builder(2)}
+    units = []
     rng = random.Random(s.seed)
     for i in range(s.stem_count):
         if s.stem_count == 1:
@@ -600,10 +605,14 @@ def generate(s):
             ang = rng.uniform(0, TAU)
         outward = Vector((math.cos(ang), math.sin(ang), 0.0))
         rel = rad / s.clump_radius if s.clump_radius > 0 else 0.0
-        build_stem(ctx, parts, i, outward * rad, outward, rel)
+        b = Builder(0)
+        parts = {"stem": b, "leaf": b, "head": b}
+        base = outward * rad
+        build_stem(ctx, parts, i, base, outward, rel)
+        units.append(("Stem", i, base.copy(), b))
     if s.basal_leaf_count > 0:
-        build_basal_leaves(ctx, parts)
-    return parts
+        build_basal_leaves(ctx, units)
+    return units
 
 
 # ---------------------------------------------------------------------------
@@ -870,14 +879,13 @@ def clear_children(root):
 
 
 def build_into(root, s, coll):
-    parts = generate(s)
-    names = {"stem": "Stems", "leaf": "Leaves", "head": "Heads"}
+    units = generate(s)
     mat = get_material(DEFAULT_COLORS)
     objs = []
     if s.join_parts:
         allb = Builder()
-        for k in ("stem", "leaf", "head"):
-            allb.extend(parts[k])
+        for _, _, _, b in units:
+            allb.extend(b)
         allb.mi = [0] * len(allb.f)
         me = builder_to_mesh(root.name + "_Mesh", allb)
         me.materials.append(mat)
@@ -885,13 +893,18 @@ def build_into(root, s, coll):
         ob[PART_KEY] = "all"
         objs.append(ob)
     else:
-        for k in ("stem", "leaf", "head"):
-            b = parts[k]
+        # 茎ごと/根元の葉ごとに1オブジェクト。原点 = その地面の付け根
+        for kind, idx, base, b in units:
+            if not b.v:
+                continue
+            b.v = [v - base for v in b.v]
             b.mi = [0] * len(b.f)
-            me = builder_to_mesh(root.name + "_" + names[k], b)
+            name = "%s_%s_%03d" % (root.name, kind, idx + 1)
+            me = builder_to_mesh(name, b)
             me.materials.append(mat)
-            ob = bpy.data.objects.new(root.name + "_" + names[k], me)
-            ob[PART_KEY] = k
+            ob = bpy.data.objects.new(name, me)
+            ob.location = base
+            ob[PART_KEY] = kind.lower()
             objs.append(ob)
     for ob in objs:
         coll.objects.link(ob)
@@ -991,7 +1004,8 @@ class SusukiSettings(bpy.types.PropertyGroup):
     color_variation: _f("色の個体差", 0.12, 0.0, 0.5,
                         "茎・葉・穂ごとの濃淡のばらつき (再生成で反映)", subtype='FACTOR')
 
-    join_parts: BoolProperty(name="1つのオブジェクトに結合", default=False, update=_on_change)
+    join_parts: BoolProperty(name="1つのオブジェクトに結合", default=False, update=_on_change,
+                             description="OFF: 茎ごと(+根元の葉1枚ごと)に別オブジェクト、原点はそれぞれの地面の付け根")
     wind_anim: BoolProperty(name="風アニメーション", default=False, update=_on_change,
                             description="Displaceモディファイアで揺らす(再生で動く)")
     wind_anim_strength: _f("揺れの強さ", 0.06, 0.0, 1.0, unit='LENGTH')
