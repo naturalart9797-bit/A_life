@@ -11,7 +11,7 @@
 bl_info = {
     "name": "Mehishiba Generator (メヒシバ生成)",
     "author": "Claude",
-    "version": (1, 1, 0),
+    "version": (1, 1, 1),
     "blender": (3, 6, 0),
     "location": "View3D > サイドバー (N) > メヒシバ / Add > Mesh > メヒシバ",
     "description": "メヒシバ (Digitaria ciliaris) をプロシージャルに生成します",
@@ -388,12 +388,16 @@ class MehishibaGenerator:
             for pair in (0, 1):
                 if pair == 1 and rng.random() > 0.85:
                     continue
-                lift = rr * 1.8 + sl * 0.12
-                offset = side_axis * row * sl * (0.18 + 0.16 * pair) + face_axis * lift
-                ax = (tan + face_axis * 0.18 + side_axis * row * 0.12).normalized()
+                # 小穂は中軸に密着させる (少し食い込ませて隙間を作らない)
+                sw = sl * 0.32
+                if pair == 0:
+                    offset = side_axis * row * (rr + sw * 0.25) + face_axis * (rr * 0.4)
+                else:
+                    offset = side_axis * row * (rr * 0.2) + face_axis * (rr * 0.5 + sw * 0.4)
+                ax = (tan + face_axis * 0.04 + side_axis * row * 0.03).normalized()
                 start = pos + offset + tan * (pair * sl * 0.35)
                 b.spindle(start, ax, side_axis, sl * rng.uniform(0.92, 1.08),
-                          sl * 0.32, MAT_SPIKE, g=rng.uniform(0.0, 1.0))
+                          sw, MAT_SPIKE, g=rng.uniform(0.0, 1.0))
 
     # ----- 1 株 ---------------------------------------------------------
     def grow_clump(self, origin, scale):
