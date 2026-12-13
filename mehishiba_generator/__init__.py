@@ -11,7 +11,7 @@
 bl_info = {
     "name": "Mehishiba Generator (メヒシバ生成)",
     "author": "Claude",
-    "version": (1, 0, 0),
+    "version": (1, 0, 1),
     "blender": (3, 6, 0),
     "location": "View3D > Add > Mesh > メヒシバ / サイドバー > メヒシバ",
     "description": "メヒシバ (Digitaria ciliaris) をプロシージャルに生成します",
@@ -523,6 +523,18 @@ def build_object(context, props):
     return obj
 
 
+def safe_icon(*names):
+    """Blender のバージョン差でアイコン名が無くても落ちないようにする。"""
+    try:
+        items = bpy.types.UILayout.bl_rna.functions["prop"].parameters["icon"].enum_items.keys()
+    except Exception:
+        return "NONE"
+    for n in names:
+        if n in items:
+            return n
+    return "NONE"
+
+
 class MESH_OT_add_mehishiba(bpy.types.Operator):
     """メヒシバ (Digitaria ciliaris) を生成"""
     bl_idname = "mesh.add_mehishiba"
@@ -575,7 +587,7 @@ class MESH_OT_add_mehishiba(bpy.types.Operator):
             col.prop(self, "scatter_radius")
 
         box = layout.box()
-        box.label(text="稈 (茎)", icon="OUTLINER_OB_CURVE")
+        box.label(text="稈 (茎)", icon=safe_icon("OUTLINER_OB_CURVE", "CURVE_DATA"))
         c = box.column(align=True)
         for name in ("culm_count", "culm_length", "culm_radius", "decumbency", "ascend_angle",
                      "wander", "node_count", "sheath_ratio", "branch_chance", "branch_depth"):
@@ -583,7 +595,7 @@ class MESH_OT_add_mehishiba(bpy.types.Operator):
         box.prop(self, "roots")
 
         box = layout.box()
-        box.label(text="葉", icon="OUTLINER_OB_HAIR")
+        box.label(text="葉", icon=safe_icon("OUTLINER_OB_HAIR", "STRANDS", "OUTLINER_OB_CURVES"))
         c = box.column(align=True)
         for name in ("leaf_length", "leaf_width", "leaf_angle", "leaf_droop", "leaf_fold",
                      "leaf_twist", "leaf_wave"):
@@ -613,13 +625,13 @@ class VIEW3D_PT_mehishiba(bpy.types.Panel):
 
     def draw(self, context):
         layout = self.layout
-        layout.operator(MESH_OT_add_mehishiba.bl_idname, text="メヒシバを生成", icon="OUTLINER_OB_HAIR")
+        layout.operator(MESH_OT_add_mehishiba.bl_idname, text="メヒシバを生成", icon=safe_icon("OUTLINER_OB_HAIR", "STRANDS", "OUTLINER_OB_CURVES"))
         layout.label(text="生成後、左下の「調整」パネル")
         layout.label(text="(F9) でパラメータを変更できます")
 
 
 def menu_func(self, context):
-    self.layout.operator(MESH_OT_add_mehishiba.bl_idname, text="メヒシバ", icon="OUTLINER_OB_HAIR")
+    self.layout.operator(MESH_OT_add_mehishiba.bl_idname, text="メヒシバ", icon=safe_icon("OUTLINER_OB_HAIR", "STRANDS", "OUTLINER_OB_CURVES"))
 
 
 classes = (MESH_OT_add_mehishiba, VIEW3D_PT_mehishiba)
