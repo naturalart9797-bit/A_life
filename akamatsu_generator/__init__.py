@@ -4,10 +4,10 @@
 bl_info = {
     "name": "Akamatsu Generator (アカマツ生成)",
     "author": "A_life",
-    "version": (1, 1, 0),
+    "version": (1, 2, 0),
     "blender": (3, 6, 0),
     "location": "View3D > Sidebar (N) > アカマツ  /  Add > Mesh > アカマツ",
-    "description": "アカマツ(赤松)の木・林をプロシージャルに生成します。背景用の軽量な葉の塊モード付き",
+    "description": "アカマツ(赤松)の木・林をプロシージャルに生成します。背景用の軽量な葉カード付き",
     "category": "Add Mesh",
 }
 
@@ -19,6 +19,7 @@ from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty
 from mathutils import Matrix, Vector
 
 UP = Vector((0.0, 0.0, 1.0))
+ATLAS_NAME = "Akamatsu_FoliageAtlas"
 
 
 # ---------------------------------------------------------------------------
@@ -43,6 +44,11 @@ def any_perpendicular(v):
 
 def rotate(v, axis, angle):
     return Matrix.Rotation(angle, 3, axis) @ v
+
+
+def horizontal(v, fallback=Vector((1.0, 0.0, 0.0))):
+    h = Vector((v.x, v.y, 0.0))
+    return h.normalized() if h.length > 1e-5 else fallback.copy()
 
 
 class SmoothNoise:
@@ -74,6 +80,7 @@ class MeshBuilder:
         self.mat = []        # material index per face
         self.attr = []       # float attribute per vertex
         self.smooth = []
+        self.custom_normals = {}   # vertex index -> Vector
 
     def add_tube(self, points, radii, sides, attr_fn, irregular=None, cap_base=False):
         """Sweep a ring along `points` with parallel-transported frames."""
@@ -100,8 +107,7 @@ class MeshBuilder:
                 prev_t, t = tangents[i - 1], tangents[i]
                 axis = prev_t.cross(t)
                 if axis.length > 1e-6:
-                    ang = prev_t.angle(t)
-                    normal = rotate(normal, axis.normalized(), ang)
+                    normal = rotate(normal, axis.normalized(), prev_t.angle(t))
                 arc += (points[i] - points[i - 1]).length
             binormal = tangents[i].cross(normal)
             vcoord.append(arc)
@@ -110,7 +116,7 @@ class MeshBuilder:
                 ang = s / sides * math.tau
                 r = radii[i]
                 if irregular is not None:
-                    r *= irregular(ang, i / (n - 1))
+                    r *= irregular(ang, i)
                 off = normal * (math.cos(ang) * r) + binormal * (math.sin(ang) * r)
                 self.verts.append(points[i] + off)
                 self.attr.append(a_val)
@@ -131,7 +137,6 @@ class MeshBuilder:
                 self.mat.append(0)
                 self.smooth.append(True)
 
-        # Close the tip with a fan.
         tip = len(self.verts)
         self.verts.append(points[-1] + tangents[-1] * radii[-1] * 0.5)
         self.attr.append(self.attr[-1])
@@ -165,6 +170,28 @@ class MeshBuilder:
         self.mat.append(mat_index)
         self.smooth.append(False)
 
+    def add_quad(self, corners, uvs, attrs, normals, mat_index):
+        i = len(self.verts)
+        self.verts.extend(corners)
+        self.attr.extend(attrs)
+        self.faces.append((i, i + 1, i + 2, i + 3))
+        self.uvs.append(uvs)
+        self.mat.append(mat_index)
+        self.smooth.append(True)
+        for k, n in enumerate(normals):
+            self.custom_normals[i + k] = n
+
+    def extend(self, other):
+        off = len(self.verts)
+        self.verts.extend(other.verts)
+        self.attr.extend(other.attr)
+        self.faces.extend(tuple(i + off for i in f) for f in other.faces)
+        self.uvs.extend(other.uvs)
+        self.mat.extend(other.mat)
+        self.smooth.extend(other.smooth)
+        for i, n in other.custom_normals.items():
+            self.custom_normals[i + off] = n
+
     def to_mesh(self, name, attr_name):
         me = bpy.data.meshes.new(name)
         me.from_pydata([tuple(v) for v in self.verts], [], self.faces)
@@ -176,6 +203,18 @@ class MeshBuilder:
         attr = me.attributes.new(attr_name, 'FLOAT', 'POINT')
         attr.data.foreach_set("value", self.attr)
         me.update()
+        if self.custom_normals:
+            # Foliage cards get normals pointing out of the crown, so the whole
+            # canopy shades like one soft volume instead of many flat planes.
+            normals = [v.normal.copy() for v in me.vertices]
+            for i, n in self.custom_normals.items():
+                normals[i] = n
+            if hasattr(me, "use_auto_smooth"):
+                me.use_auto_smooth = True
+            try:
+                me.normals_split_custom_set_from_vertices([tuple(n) for n in normals])
+            except Exception:
+                pass
         return me
 
 
@@ -200,51 +239,77 @@ class AkamatsuTree:
         self.branches = []
         self.tufts = []          # (position, direction, scale)
         self.garden = p.style == 'GARDEN'
-        self.clump = getattr(p, 'foliage_mode', 'CLUMP') == 'CLUMP'
-        self.clump_size = p.clump_size
+        self.cards = getattr(p, "foliage_mode", 'CARD') == 'CARD'
+        self.card_size = p.card_size
 
     # -- trunk --------------------------------------------------------------
     def build_trunk(self):
+        """Stiff, woody trunk: a long gentle bow plus a few angular kinks,
+        vertical at the root and sunk into the ground."""
         p, rng = self.p, self.rng
         H = p.height
-        steps = max(16, int(H * 3))
+        R = p.trunk_radius
+        bury = max(0.3, R * 1.5)
+        total = H + bury
+        steps = max(28, int(total * 4))
+        seg = total / steps
         lean = math.radians(p.lean)
         phi = math.radians(p.lean_direction)
         lean_dir = Vector((math.cos(phi), math.sin(phi), 0.0))
-        noise = SmoothNoise(rng)
-        seg = H / steps
+        bow = SmoothNoise(rng, 1)
+        n_kinks = 2 + int(p.trunk_bend * 3)
+        kinks = []
+        for _ in range(n_kinks):
+            az = rng.random() * math.tau
+            mag = rng.uniform(0.04, 0.11) * p.trunk_bend
+            kinks.append((rng.uniform(0.15, 0.85) * H, Vector((math.cos(az), math.sin(az), 0.0)) * mag))
 
-        pts = [Vector((0.0, 0.0, 0.0))]
-        pos = Vector((0.0, 0.0, 0.0))
+        pts = [Vector((0.0, 0.0, -bury))]
+        hs = [-bury]
+        pos = pts[0].copy()
         for i in range(1, steps + 1):
             t = i / steps
-            # Lean strongest near the base, the top turns back toward the sky.
-            a = lean * (1.0 - 0.65 * t)
-            d = (lean_dir * math.sin(a) + UP * math.cos(a))
-            wig = noise(t * 0.9) * (p.trunk_bend * 0.35)
-            wig.z = 0.0
-            d = (d + wig).normalized()
+            h = max(0.0, pos.z)
+            ramp = smoothstep(0.0, 1.0 + R * 4.0, h)      # rises vertically out of the soil
+            a = lean * ramp * (1.0 - 0.5 * t)
+            d = lean_dir * math.sin(a) + UP * math.cos(a)
+            b = bow(t * 0.5) * (0.08 * p.trunk_bend * ramp)
+            b.z = 0.0
+            k = Vector((0.0, 0.0, 0.0))
+            for kh, kv in kinks:
+                if h > kh:
+                    k += kv
+            d = (d + b + k * ramp).normalized()
             pos = pos + d * seg
             pts.append(pos.copy())
+            hs.append(pos.z)
 
-        R = p.trunk_radius
         radii = []
-        for i in range(len(pts)):
-            t = i / (len(pts) - 1)
-            r = R * (1.0 - 0.88 * t) ** 0.85
-            flare = R * 0.55 * math.exp(-t * H / (R * 3.0 + 0.3))
-            radii.append(max(r + flare, 0.01))
+        for h in hs:
+            hr = max(0.0, min(1.0, h / H))
+            r = R * (1.0 - 0.93 * hr) ** 0.72
+            flare = R * 0.7 * math.exp(-max(h, 0.0) / (R * 3.0))
+            radii.append(max(r + flare, 0.012))
 
-        k = rng.random() * math.tau
+        # Root buttresses at the base and ridged bark everywhere else.
+        lobes = [(rng.random() * math.tau, rng.uniform(0.25, 0.45), rng.uniform(0.6, 1.0))
+                 for _ in range(rng.randint(4, 6))]
+        ph = rng.random() * math.tau
 
-        def irregular(ang, t):
-            # Root buttresses + lumpy plated bark on the lower trunk.
-            butt = 0.18 * math.exp(-t * H / (R * 4.0 + 0.4)) * max(0.0, math.sin(ang * 5 + k)) ** 2
-            lump = 0.04 * math.sin(ang * 3 + t * 23.0 + k) * math.sin(t * 41.0 + ang * 2)
-            return 1.0 + butt + lump
+        def irregular(ang, i):
+            h = max(hs[i], 0.0)
+            root = 0.0
+            for la, w, s in lobes:
+                dd = (ang - la + math.pi) % math.tau - math.pi
+                root += s * math.exp(-(dd / w) ** 2)
+            root *= 0.5 * math.exp(-h / (R * 2.5))
+            ridge = 0.035 * math.sin(ang * 9 + ph + h * 1.7) * min(1.0, 0.4 + h / 3.0)
+            ridge += 0.02 * math.sin(ang * 17 + h * 6.0)
+            return 1.0 + root + ridge
 
-        self.trunk = Branch(pts, radii, 0, H)
+        self.trunk = Branch(pts, radii, 0, total)
         self.trunk_irregular = irregular
+        self.trunk_bury = bury
         return self.trunk
 
     def sample(self, branch, t):
@@ -258,31 +323,35 @@ class AkamatsuTree:
         rad = lerp(radii[i], radii[i + 1], u)
         return pos, tan, rad
 
+    def trunk_at_height(self, h):
+        """Trunk parameter t for a height above ground."""
+        total = self.trunk.length
+        return max(0.0, min(1.0, (h + self.trunk_bury) / total))
+
     # -- generic branch growth ---------------------------------------------
     def grow(self, start, direction, length, radius, level, droop, upturn, flat=False):
+        """Woody branch: mostly straight segments with occasional kinks."""
         p, rng = self.p, self.rng
-        seg_len = max(0.06, min(0.35, length / 8.0))
+        seg_len = max(0.08, min(0.4, length / 7.0))
         steps = max(3, int(length / seg_len))
         seg = length / steps
         d = direction.normalized()
         pts = [start - d * radius * 0.6]
         pos = start.copy()
-        noise = SmoothNoise(rng, 2)
-        wiggle = 0.12 + 0.18 * p.trunk_bend
         radii = [radius]
         for i in range(1, steps + 1):
             t = i / steps
-            w = noise(t * 0.8 * max(1.0, length)) * wiggle * 0.25
+            if rng.random() < 0.3:
+                ax = any_perpendicular(d)
+                ax = rotate(ax, d, rng.random() * math.tau)
+                d = rotate(d, ax, math.radians(rng.uniform(3.0, 9.0)))
+            d = d + UP * (-droop * 0.05 * (1.0 - t) + upturn * 0.10 * t * t)
             if flat:
-                w.z *= 0.2
-            # Gravity pulls the middle down, light lifts the tip.
-            d = d + w + UP * (-droop * 0.10 * (1.0 - t) + upturn * 0.16 * t * t)
-            if flat:
-                d.z *= 0.55
+                d.z *= 0.7
             d.normalize()
             pos = pos + d * seg
             pts.append(pos.copy())
-            radii.append(max(radius * (1.0 - 0.85 * t), 0.0035 if level > 1 else 0.006))
+            radii.append(max(radius * (1.0 - 0.8 * t) ** 1.1, 0.004 if level > 1 else 0.008))
         br = Branch(pts, radii, level, length)
         self.branches.append(br)
         return br
@@ -297,26 +366,24 @@ class AkamatsuTree:
         longest = p.branch_length * H
         golden = math.radians(137.5)
 
-        # Co-dominant leaders: typical irregular, umbrella-like Akamatsu crown.
+        # Co-dominant leaders: typical irregular Akamatsu crown.
         for f in range(p.leaders):
-            t = lerp(cs + 0.15, 0.85, (f + 0.5) / max(1, p.leaders)) + rng.uniform(-0.04, 0.04)
-            pos, tan, rad = self.sample(trunk, t)
+            hh = lerp(cs + 0.12, 0.8, (f + 0.5) / max(1, p.leaders)) + rng.uniform(-0.04, 0.04)
+            pos, tan, rad = self.sample(trunk, self.trunk_at_height(hh * H))
             az = rng.random() * math.tau
             side = Vector((math.cos(az), math.sin(az), 0.0))
-            d = (tan + side * rng.uniform(0.5, 0.9)).normalized()
-            L = (1.0 - t) * H * rng.uniform(0.75, 1.0) + longest * 0.3
-            br = self.grow(pos, d, L, rad * 0.75, 1, 0.0, 0.8)
+            d = (tan + side * rng.uniform(0.4, 0.7)).normalized()
+            L = (1.0 - hh) * H * rng.uniform(0.75, 0.95) + longest * 0.2
+            br = self.grow(pos, d, L, rad * 0.7, 1, 0.0, 0.6)
             self.add_side_branches(br, level=2, count=max(3, p.sub_branches))
 
-        # Pseudo-whorls of primaries.
         whorl_size = 2 if self.garden else 3
         n_whorls = max(1, int(math.ceil(n_primary / whorl_size)))
         made = 0
         for w in range(n_whorls):
             u = (w + rng.uniform(-0.3, 0.3)) / max(1, n_whorls - 1) if n_whorls > 1 else 0.5
             u = max(0.0, min(1.0, u))
-            t = lerp(cs, 0.97, u)
-            pos, tan, rad = self.sample(trunk, t)
+            pos, tan, rad = self.sample(trunk, self.trunk_at_height(lerp(cs, 0.97, u) * H))
             base_az = w * golden + rng.uniform(-0.4, 0.4)
             in_whorl = min(whorl_size + rng.choice((-1, 0, 0, 1)), n_primary - made)
             for k in range(max(1, in_whorl)):
@@ -325,29 +392,27 @@ class AkamatsuTree:
                 made += 1
                 az = base_az + k * math.tau / max(1, in_whorl) + rng.uniform(-0.35, 0.35)
                 horiz = Vector((math.cos(az), math.sin(az), 0.0))
-                # Lower branches droop, higher ones rise; flat top keeps upper branches long.
-                elev = lerp(-p.branch_droop * 20.0, 30.0 + 30.0 * (1.0 - p.crown_flatness), u ** 1.1)
+                elev = lerp(-p.branch_droop * 15.0, 25.0 + 30.0 * (1.0 - p.crown_flatness), u ** 1.1)
                 if self.garden:
                     elev = lerp(-5.0, 15.0, u)
                 elev = math.radians(elev + rng.uniform(-8, 8))
                 d = horiz * math.cos(elev) + UP * math.sin(elev)
-                shape = 1.0 - (u ** 2.2) * (1.0 - p.crown_flatness)
+                shape = 1.0 - (u ** 2.0) * (1.0 - p.crown_flatness)
                 shape *= 0.75 + 0.25 * min(1.0, u * 3.0)
-                L = max(0.4, longest * shape * rng.uniform(0.75, 1.15))
-                r = min(rad * 0.55, max(0.015, p.trunk_radius * 0.35 * (L / max(longest, 0.01)) ** 0.7))
+                L = max(0.4, longest * shape * rng.uniform(0.7, 1.15))
+                r = min(rad * 0.5, max(0.02, p.trunk_radius * 0.35 * (L / max(longest, 0.01)) ** 0.7))
                 br = self.grow(pos + horiz * rad * 0.3, d, L, r, 1,
                                p.branch_droop, p.branch_upturn, flat=self.garden)
                 self.add_side_branches(br, level=2, count=p.sub_branches)
 
-        # Dead stubs on the bare lower trunk.
         if p.dead_stubs > 0:
             for _ in range(p.dead_stubs):
-                t = rng.uniform(0.15, cs * 0.95)
-                pos, tan, rad = self.sample(trunk, t)
+                hh = rng.uniform(0.2, cs * 0.95)
+                pos, tan, rad = self.sample(trunk, self.trunk_at_height(hh * H))
                 az = rng.random() * math.tau
                 horiz = Vector((math.cos(az), math.sin(az), 0.0))
                 d = (horiz + UP * rng.uniform(-0.3, 0.2)).normalized()
-                L = rng.uniform(0.15, 0.6) * (H / 12.0)
+                L = rng.uniform(0.15, 0.5) * (H / 12.0)
                 self.grow(pos, d, L, rad * rng.uniform(0.12, 0.2), 9, 0.3, 0.0)
 
     def add_side_branches(self, parent, level, count):
@@ -357,7 +422,6 @@ class AkamatsuTree:
             return
         side_sign = rng.choice((-1.0, 1.0))
         for k in range(count):
-            # Spread toward the outer part of the branch: inner pine wood is bare.
             u = lerp(0.25, 0.95, (k + rng.uniform(0.2, 0.8)) / count)
             pos, tan, rad = self.sample(parent, u)
             side = tan.cross(UP)
@@ -369,7 +433,7 @@ class AkamatsuTree:
             d = tan * math.cos(ang) + side * (side_sign * math.sin(ang))
             d += UP * rng.uniform(0.0, 0.25 if not self.garden else 0.05)
             L = parent.length * (0.5 if level == 2 else 0.45) * (1.0 - 0.45 * u) * rng.uniform(0.75, 1.15)
-            if L < p.needle_length * 2.5:
+            if L < 0.25:
                 continue
             br = self.grow(pos, d, L, max(rad * 0.6, 0.004), level,
                            p.branch_droop * 0.5, p.branch_upturn, flat=True)
@@ -380,14 +444,13 @@ class AkamatsuTree:
                 self.add_side_branches(br, level + 1, next_count)
         self.add_tufts(parent, tip_only=True)
 
-
     def add_tufts(self, branch, tip_only=False):
         p, rng = self.p, self.rng
         if branch.level == 9:
             return
         extent = p.foliage_extent
-        if self.clump:
-            spacing = self.clump_size * 1.1 / max(0.05, p.foliage_density)
+        if self.cards:
+            spacing = self.card_size * 0.42 / max(0.05, p.foliage_density)
         else:
             spacing = p.needle_length * (1.6 if not self.garden else 1.0) / max(0.05, p.foliage_density)
         start = 1.0 - extent if not tip_only else 0.85
@@ -396,7 +459,7 @@ class AkamatsuTree:
         for i in range(n):
             u = start + (1.0 - start) * (i + rng.uniform(0.0, 1.0)) / n
             pos, tan, rad = self.sample(branch, min(u, 1.0))
-            scale = lerp(0.7, 1.1, u) * rng.uniform(0.85, 1.15)
+            scale = lerp(0.75, 1.1, u) * rng.uniform(0.85, 1.15)
             self.tufts.append((pos, tan, scale))
         pos, tan, rad = self.sample(branch, 1.0)
         self.tufts.append((pos, tan, 1.15))
@@ -418,8 +481,8 @@ class AkamatsuTree:
         bark.add_tube(self.trunk.points, self.trunk.radii, p.trunk_sides, trunk_attr,
                       irregular=self.trunk_irregular, cap_base=True)
         for br in self.branches:
-            # Fine twigs are hidden inside the foliage clumps: skip them to save polygons.
-            if self.clump and p.make_needles and br.level >= 3:
+            # Fine twigs are hidden inside the foliage cards: skip them to save polygons.
+            if self.cards and p.make_needles and br.level >= 3:
                 continue
             sides = max(3, p.branch_sides if br.level <= 1 else p.branch_sides - 2)
             if br.level == 9:
@@ -428,80 +491,61 @@ class AkamatsuTree:
                 bark.add_tube(br.points, br.radii, sides,
                               lambda pos, t: max(0.6, smoothstep(red_lo, red_hi, pos.z / H)))
 
-        needles = MeshBuilder()
-        if p.make_needles:
-            if self.clump:
-                self.build_clumps(needles)
+        foliage = MeshBuilder()
+        if p.make_needles and self.tufts:
+            if self.cards:
+                self.build_cards(foliage)
             else:
-                self.build_needles(needles)
-        return bark, needles
+                self.build_needles(foliage)
+        return bark, foliage
 
-    def build_clumps(self, mb):
-        """Low-poly foliage for background trees.
+    def build_cards(self, mb):
+        """Foliage as crossed alpha-textured cards (needle sprays).
 
-        Each clump is a small flattened core plus a starburst of long,
-        upward-splaying spikes (needle bundles).  From a distance this reads
-        as a fluffy pine tuft with a jagged, needle-like silhouette, at a
-        fraction of the polygon count of real needles.
+        Each tuft gets 2-3 cards crossing along the shoot direction, textured
+        with procedurally painted pine sprays, so edges read as soft needles.
         """
         p, rng = self.p, self.rng
-        core_v, core_f = ICOSPHERE
-        size0 = self.clump_size
-        n_spikes = p.clump_spikes
-        flat = 0.42 if not self.garden else 0.32
+        n_cards = max(1, p.cards_per_tuft)
+        cx = sum((t[0] for t in self.tufts), Vector()) / len(self.tufts)
+        zmin = min(t[0].z for t in self.tufts)
+        zmax = max(t[0].z for t in self.tufts)
+        zr = max(zmax - zmin, 1e-3)
+
+        def out_normal(v):
+            d = v - cx
+            d.z *= 0.5
+            if d.length < 1e-4:
+                d = UP.copy()
+            return (d.normalized() + UP * 0.6).normalized()
+
         for pos, tan, scale in self.tufts:
+            L = self.card_size * scale * rng.uniform(0.8, 1.2)
+            W = L * 0.9
+            f = rotate(horizontal(tan), UP, rng.uniform(-0.45, 0.45))
+            tilt = math.radians(rng.uniform(5, 30) if not self.garden else rng.uniform(0, 12))
+            f = (f * math.cos(tilt) + UP * math.sin(tilt)).normalized()
+            s0 = UP.cross(f).normalized()
             var = rng.random()
-            size = size0 * scale * rng.uniform(0.75, 1.25)
-            fwd = Vector((tan.x, tan.y, 0.0))
-            if fwd.length < 1e-4:
-                fwd = Vector((1.0, 0.0, 0.0))
-            fwd.normalize()
-            fwd = rotate(fwd, UP, rng.uniform(-0.6, 0.6))
-            side = UP.cross(fwd).normalized()
-            rl, rw, rh = size * 1.2, size, size * flat
-            center = pos + UP * (rh * 0.3)
-
-            def place(x, y, z):
-                return center + fwd * x + side * y + UP * z
-
-            # Dark inner core keeps the clump opaque.
-            base = len(mb.verts)
-            for v in core_v:
-                j = rng.uniform(0.75, 1.15) * 0.62
-                z = v.z * rh * j
-                mb.verts.append(place(v.x * rl * j, v.y * rw * j, z * (0.6 if z < 0 else 1.0)))
-                mb.attr.append(0.12 + 0.3 * (v.z * 0.5 + 0.5) + 0.2 * var)
-            for f in core_f:
-                mb.faces.append(tuple(base + i for i in f))
-                mb.uvs.append(((0.0, 0.0), (1.0, 0.0), (0.5, 1.0)))
-                mb.mat.append(1)
-                mb.smooth.append(True)
-
-            # Starburst of needle bundles, splaying outward and upward.
-            for _ in range(n_spikes):
-                az = rng.random() * math.tau
-                el = max(-0.35, min(1.2, rng.gauss(0.35, 0.4)))
-                dx, dy, dz = math.cos(az) * math.cos(el), math.sin(az) * math.cos(el), math.sin(el)
-                out = (fwd * (dx * rl) + side * (dy * rw) + UP * (dz * rh * 1.6))
-                L = out.length * rng.uniform(0.85, 1.2)
-                out.normalize()
-                root = place(dx * rl * 0.25, dy * rw * 0.25, dz * rh * 0.2)
-                sv = out.cross(UP)
-                if sv.length < 1e-3:
-                    sv = side.copy()
-                sv = sv.normalized() * (size * rng.uniform(0.14, 0.22))
-                tip = root + out * L
-                i = len(mb.verts)
-                mb.verts.extend((root - sv, root + sv, tip))
-                lo_v = 0.15 + 0.2 * var
-                hi_v = min(1.0, 0.55 + 0.25 * (dz * 0.5 + 0.5) + 0.25 * var)
-                mb.attr.extend((lo_v, lo_v, hi_v))
-                mb.faces.append((i, i + 1, i + 2))
-                mb.uvs.append(((0.0, 0.0), (1.0, 0.0), (0.5, 1.0)))
-                mb.mat.append(1)
-                mb.smooth.append(False)
+            hrel = (pos.z - zmin) / zr
+            shade = min(1.0, 0.25 + 0.5 * hrel + 0.25 * var)
+            cell = rng.randrange(4)
+            u0, v0 = (cell % 2) * 0.5, (cell // 2) * 0.5
+            ua, ub = (u0, u0 + 0.5) if rng.random() < 0.5 else (u0 + 0.5, u0)
+            roll0 = rng.uniform(-0.3, 0.3)
+            origin = pos - f * (L * 0.1)
+            for c in range(n_cards):
+                roll = roll0 + (c - (n_cards - 1) / 2.0) * (math.pi / n_cards)
+                side = rotate(s0, f, roll) * (W * 0.5)
+                corners = (origin - side, origin + side,
+                           origin + side + f * L, origin - side + f * L)
+                uvs = ((ua, v0), (ub, v0), (ub, v0 + 0.5), (ua, v0 + 0.5))
+                attrs = (shade * 0.75, shade * 0.75, shade, shade)
+                normals = [out_normal(v) for v in corners]
+                mb.add_quad(corners, uvs, attrs, normals, 1)
 
     def build_needles(self, mb):
+        """Detailed mode: individual needle triangles on bottle-brush shoots."""
         p, rng = self.p, self.rng
         nl = p.needle_length
         count = p.needles_per_tuft
@@ -510,11 +554,7 @@ class AkamatsuTree:
             var = rng.random()
             axis = (tan + UP * (0.5 if self.garden else 0.35)).normalized()
             perp = any_perpendicular(axis)
-            # Each tuft is a small fan of young shoots ("candles"), each one a
-            # bottle-brush of paired needles: this is what gives Akamatsu its
-            # soft, cloud-like foliage clumps.
-            n_shoots = max(1, p.shoots_per_tuft)
-            for s in range(n_shoots):
+            for s in range(max(1, p.shoots_per_tuft)):
                 spin0 = rng.random() * math.tau
                 splay0 = math.radians(rng.uniform(5, 55) if s else rng.uniform(0, 12))
                 sd = axis * math.cos(splay0) + rotate(perp, axis, spin0) * math.sin(splay0)
@@ -526,20 +566,130 @@ class AkamatsuTree:
                 for k in range(count):
                     along = (k + rng.random()) / count
                     base = pos + sd * (shoot_len * along)
-                    spin = rng.random() * math.tau
-                    # Older needles splay wide; those near the shoot tip point forward.
                     splay = math.radians(lerp(60.0, 22.0, along) + rng.uniform(-10, 10))
-                    radial = rotate(sperp, sd, spin)
+                    radial = rotate(sperp, sd, rng.random() * math.tau)
                     d = sd * math.cos(splay) + radial * math.sin(splay)
                     d += UP * 0.12
                     d.normalize()
-                    length = nl * scale * rng.uniform(0.8, 1.1)
-                    tip = base + d * length
+                    tip = base + d * (nl * scale * rng.uniform(0.8, 1.1))
                     side = d.cross(radial)
                     if side.length < 1e-5:
                         side = any_perpendicular(d)
                     side = side.normalized() * (width * 0.5)
                     mb.add_triangle(base - side, base + side, tip, var, 1)
+
+
+# ---------------------------------------------------------------------------
+# Procedural foliage texture (pine needle sprays painted with numpy)
+# ---------------------------------------------------------------------------
+
+def _paint_segment(rgb, alpha, a, b, w0, w1, color, opacity=1.0):
+    import numpy as np
+    h, w = alpha.shape
+    pad = max(w0, w1) + 2
+    x0 = int(max(0, math.floor(min(a[0], b[0]) - pad)))
+    x1 = int(min(w, math.ceil(max(a[0], b[0]) + pad)))
+    y0 = int(max(0, math.floor(min(a[1], b[1]) - pad)))
+    y1 = int(min(h, math.ceil(max(a[1], b[1]) + pad)))
+    if x1 <= x0 or y1 <= y0:
+        return
+    ys, xs = np.mgrid[y0:y1, x0:x1].astype(np.float32)
+    ax, ay = a
+    dx, dy = b[0] - ax, b[1] - ay
+    l2 = max(dx * dx + dy * dy, 1e-6)
+    t = np.clip(((xs - ax) * dx + (ys - ay) * dy) / l2, 0.0, 1.0)
+    px = ax + t * dx - xs
+    py = ay + t * dy - ys
+    dist = np.sqrt(px * px + py * py)
+    hw = w0 + (w1 - w0) * t
+    cov = np.clip(hw + 0.5 - dist, 0.0, 1.0) * opacity
+    sub_a = alpha[y0:y1, x0:x1]
+    sub_c = rgb[y0:y1, x0:x1]
+    col = np.asarray(color, dtype=np.float32)
+    # Darken toward the needle base for depth.
+    shade = (0.75 + 0.25 * t)[..., None]
+    c = cov[..., None]
+    sub_c[:] = sub_c * (1.0 - c) + (col * shade) * c
+    sub_a[:] = sub_a + cov * (1.0 - sub_a)
+
+
+def _paint_spray(rgb, alpha, rng, ox, oy, size):
+    """One pine spray: a twig with side shoots, each a bottle-brush of needles."""
+    def P(u, v):
+        return (ox + u * size, oy + v * size)
+
+    shoots = []
+    main_ang = math.radians(90 + rng.uniform(-8, 8))
+    shoots.append(((0.5, 0.03), main_ang, 0.72))
+    for _ in range(rng.randint(3, 5)):
+        s = rng.uniform(0.12, 0.45)
+        base = (0.5 + math.cos(main_ang) * 0.72 * s, 0.03 + math.sin(main_ang) * 0.72 * s)
+        side = rng.choice((-1, 1))
+        ang = main_ang + side * math.radians(rng.uniform(28, 55))
+        shoots.append((base, ang, rng.uniform(0.38, 0.55) * (1.0 - 0.4 * s)))
+
+    segs = []
+    twigs = []
+    for (bx, by), ang, length in shoots:
+        sx, sy = math.cos(ang), math.sin(ang)
+        tip = (bx + sx * length, by + sy * length)
+        twigs.append(((bx, by), tip))
+        n = int(length / 0.009)
+        for i in range(n):
+            t = (i + rng.random()) / n
+            if t < 0.2:
+                continue
+            px, py = bx + sx * length * t, by + sy * length * t
+            for _ in range(2):              # needles come in pairs
+                spin = rng.random() * math.tau
+                spread = math.radians(lerp(65, 25, t) + rng.uniform(-10, 10))
+                nl = rng.uniform(0.13, 0.19) * (1.0 - 0.35 * max(0.0, t - 0.75) / 0.25)
+                # 3D needle around the shoot axis, projected onto the card.
+                ca, sa = math.cos(spread), math.sin(spread)
+                nx = sx * ca + (-sy) * sa * math.cos(spin)
+                ny = sy * ca + sx * sa * math.cos(spin)
+                depth = math.sin(spin)
+                segs.append((depth, (px, py), (px + nx * nl, py + ny * nl)))
+
+    segs.sort(key=lambda s: s[0])
+    twig_col = (0.50, 0.33, 0.20)
+    drawn_twigs = False
+    for depth, a, b in segs:
+        if not drawn_twigs and depth > 0.0:
+            for ta, tb in twigs:
+                _paint_segment(rgb, alpha, P(*ta), P(*tb), 2.4, 1.0, twig_col)
+            drawn_twigs = True
+        lum = 0.82 + 0.3 * depth + rng.uniform(-0.1, 0.1)
+        g = (0.34 * lum, 0.56 * lum, 0.16 * lum)
+        _paint_segment(rgb, alpha, P(*a), P(*b), 1.1, 0.45, g)
+    if not drawn_twigs:
+        for ta, tb in twigs:
+            _paint_segment(rgb, alpha, P(*ta), P(*tb), 2.4, 1.0, twig_col)
+
+
+def get_foliage_atlas(resolution=1024):
+    img = bpy.data.images.get(ATLAS_NAME)
+    if img is not None:
+        return img
+    import numpy as np
+    rng = random.Random(1234)
+    res = resolution
+    rgb = np.zeros((res, res, 3), dtype=np.float32)
+    rgb[:] = (0.30, 0.50, 0.14)        # bleed colour for transparent pixels (no dark fringes)
+    alpha = np.zeros((res, res), dtype=np.float32)
+    cell = res // 2
+    for c in range(4):
+        ox, oy = (c % 2) * cell, (c // 2) * cell
+        _paint_spray(rgb, alpha, rng, ox + cell * 0.02, oy + cell * 0.01, cell * 0.96)
+    pixels = np.concatenate([rgb, alpha[..., None]], axis=2)
+    img = bpy.data.images.new(ATLAS_NAME, res, res, alpha=True)
+    img.pixels.foreach_set(pixels.ravel())
+    img.update()
+    try:
+        img.pack()
+    except Exception:
+        pass
+    return img
 
 
 # ---------------------------------------------------------------------------
@@ -561,9 +711,7 @@ def _mix_color_node(nodes, links, fac_socket, a_socket, b_socket, x, y):
         out = node.outputs[0]
     node.location = (x, y)
     for sock, src in ((fac_in, fac_socket), (a_in, a_socket), (b_in, b_socket)):
-        if isinstance(src, (tuple, list)):
-            sock.default_value = src
-        elif isinstance(src, float):
+        if isinstance(src, (tuple, list, float)):
             sock.default_value = src
         else:
             links.new(src, sock)
@@ -583,89 +731,152 @@ def _ramp(nodes, links, src, stops, x, y):
     return node.outputs[0]
 
 
-def make_bark_material(name):
+def _new_node_material(name):
     mat = bpy.data.materials.new(name)
-    mat.diffuse_color = (0.45, 0.2, 0.1, 1.0)
     mat.use_nodes = True
     nt = mat.node_tree
-    nodes, links = nt.nodes, nt.links
-    nodes.clear()
+    nt.nodes.clear()
+    return mat, nt.nodes, nt.links
 
+
+def make_bark_material(name):
+    """Akamatsu bark: thick grey-brown plates split by deep vertical furrows
+    on the lower trunk, thin orange-red flaking bark higher up."""
+    mat, nodes, links = _new_node_material(name)
+    mat.diffuse_color = (0.3, 0.17, 0.1, 1.0)
     out = nodes.new("ShaderNodeOutputMaterial")
-    out.location = (900, 0)
+    out.location = (1100, 0)
     bsdf = nodes.new("ShaderNodeBsdfPrincipled")
-    bsdf.location = (600, 0)
-    bsdf.inputs["Roughness"].default_value = 0.85
+    bsdf.location = (800, 0)
+    bsdf.inputs["Roughness"].default_value = 0.92
     links.new(bsdf.outputs[0], out.inputs[0])
 
     uv = nodes.new("ShaderNodeTexCoord")
-    uv.location = (-1200, 0)
+    uv.location = (-1500, 0)
     mapping = nodes.new("ShaderNodeMapping")
-    mapping.location = (-1000, 0)
-    mapping.inputs["Scale"].default_value = (1.0, 0.45, 1.0)
+    mapping.location = (-1300, 0)
+    mapping.inputs["Scale"].default_value = (1.0, 0.3, 1.0)   # plates elongated along the trunk
     links.new(uv.outputs["UV"], mapping.inputs[0])
 
-    # Plates: stretched Voronoi gives the furrowed, plated grey bark.
-    vor = nodes.new("ShaderNodeTexVoronoi")
-    vor.location = (-780, 150)
-    vor.inputs["Scale"].default_value = 9.0
+    warp = nodes.new("ShaderNodeTexNoise")
+    warp.location = (-1300, -300)
+    warp.inputs["Scale"].default_value = 3.0
+    warp.inputs["Detail"].default_value = 2.0
+    links.new(mapping.outputs[0], warp.inputs["Vector"])
+    wscale = nodes.new("ShaderNodeVectorMath")
+    wscale.operation = 'SCALE'
+    wscale.location = (-1100, -300)
+    links.new(warp.outputs["Color"], wscale.inputs[0])
+    wscale.inputs["Scale"].default_value = 0.12
+    coords = nodes.new("ShaderNodeVectorMath")
+    coords.operation = 'ADD'
+    coords.location = (-950, -100)
+    links.new(mapping.outputs[0], coords.inputs[0])
+    links.new(wscale.outputs[0], coords.inputs[1])
+
+    edge = nodes.new("ShaderNodeTexVoronoi")
+    edge.location = (-750, 250)
+    edge.inputs["Scale"].default_value = 9.0
     try:
-        vor.feature = 'DISTANCE_TO_EDGE'
+        edge.feature = 'DISTANCE_TO_EDGE'
     except Exception:
         pass
-    links.new(mapping.outputs[0], vor.inputs["Vector"])
+    links.new(coords.outputs[0], edge.inputs["Vector"])
+    cell = nodes.new("ShaderNodeTexVoronoi")
+    cell.location = (-750, -50)
+    cell.inputs["Scale"].default_value = 9.0
+    links.new(coords.outputs[0], cell.inputs["Vector"])
 
-    noise = nodes.new("ShaderNodeTexNoise")
-    noise.location = (-780, -150)
-    noise.inputs["Scale"].default_value = 18.0
-    noise.inputs["Detail"].default_value = 8.0
-    links.new(mapping.outputs[0], noise.inputs["Vector"])
+    fine = nodes.new("ShaderNodeTexNoise")
+    fine.location = (-750, -350)
+    fine.inputs["Scale"].default_value = 25.0
+    fine.inputs["Detail"].default_value = 10.0
+    links.new(mapping.outputs[0], fine.inputs["Vector"])
 
     attr = nodes.new("ShaderNodeAttribute")
-    attr.location = (-780, -420)
+    attr.location = (-750, -600)
     attr.attribute_name = "pine_bark"
 
-    cracks = _ramp(nodes, links, vor.outputs["Distance"],
-                   [(0.0, (0.02, 0.015, 0.01, 1)), (0.08, (0.12, 0.09, 0.07, 1)),
-                    (1.0, (0.28, 0.22, 0.18, 1))], -520, 250)
-    flakes = _ramp(nodes, links, noise.outputs["Fac"],
-                   [(0.3, (0.30, 0.08, 0.03, 1)), (0.55, (0.52, 0.17, 0.06, 1)),
-                    (0.75, (0.66, 0.30, 0.13, 1))], -520, -50)
+    # Furrow mask: 0 inside the crack, 1 on the plate surface.
+    furrow = nodes.new("ShaderNodeMapRange")
+    furrow.location = (-500, 250)
+    links.new(edge.outputs["Distance"], furrow.inputs["Value"])
+    furrow.inputs["From Min"].default_value = 0.0
+    furrow.inputs["From Max"].default_value = 0.2
 
-    # Blend grey lower trunk -> orange-red upper trunk, with ragged transition.
-    blend = nodes.new("ShaderNodeMath")
-    blend.operation = 'ADD'
-    blend.location = (-300, -350)
-    links.new(attr.outputs["Fac"], blend.inputs[0])
+    plate = _ramp(nodes, links, cell.outputs["Color"],
+                  [(0.0, (0.10, 0.085, 0.07, 1)), (0.5, (0.17, 0.14, 0.11, 1)),
+                   (1.0, (0.24, 0.20, 0.16, 1))], -500, 0)
+    rough = nodes.new("ShaderNodeMath")
+    rough.operation = 'MULTIPLY_ADD'
+    rough.location = (-500, -150)
+    links.new(fine.outputs["Fac"], rough.inputs[0])
+    rough.inputs[1].default_value = 0.9
+    rough.inputs[2].default_value = 0.55
+    plate_hsv = nodes.new("ShaderNodeHueSaturation")
+    plate_hsv.location = (-330, 0)
+    links.new(plate, plate_hsv.inputs["Color"])
+    links.new(rough.outputs[0], plate_hsv.inputs["Value"])
+    crack_col = _mix_color_node(nodes, links, furrow.outputs[0],
+                                (0.012, 0.01, 0.008, 1.0), plate_hsv.outputs[0], -150, 150)
+
+    red = _ramp(nodes, links, fine.outputs["Fac"],
+                [(0.3, (0.25, 0.08, 0.03, 1)), (0.5, (0.45, 0.16, 0.06, 1)),
+                 (0.7, (0.58, 0.27, 0.12, 1))], -500, -300)
+
+    # Ragged transition grey -> red driven by height attribute + noise.
     nscale = nodes.new("ShaderNodeMath")
     nscale.operation = 'MULTIPLY_ADD'
-    nscale.location = (-500, -300)
-    links.new(noise.outputs["Fac"], nscale.inputs[0])
-    nscale.inputs[1].default_value = 0.6
-    nscale.inputs[2].default_value = -0.3
+    nscale.location = (-500, -600)
+    links.new(warp.outputs["Fac"], nscale.inputs[0])
+    nscale.inputs[1].default_value = 0.8
+    nscale.inputs[2].default_value = -0.4
+    blend = nodes.new("ShaderNodeMath")
+    blend.operation = 'ADD'
+    blend.use_clamp = True
+    blend.location = (-300, -550)
+    links.new(attr.outputs["Fac"], blend.inputs[0])
     links.new(nscale.outputs[0], blend.inputs[1])
-    clamp = nodes.new("ShaderNodeClamp")
-    clamp.location = (-120, -350)
-    links.new(blend.outputs[0], clamp.inputs[0])
 
-    color = _mix_color_node(nodes, links, clamp.outputs[0], cracks, flakes, 150, 50)
+    color = _mix_color_node(nodes, links, blend.outputs[0], crack_col, red, 100, 0)
     links.new(color, bsdf.inputs["Base Color"])
 
+    # Height: deep furrows on the lower trunk, shallow flakes on the red bark.
+    depth = nodes.new("ShaderNodeMath")
+    depth.operation = 'MULTIPLY'
+    depth.location = (100, -350)
+    links.new(furrow.outputs[0], depth.inputs[0])
+    inv = nodes.new("ShaderNodeMath")
+    inv.operation = 'SUBTRACT'
+    inv.location = (-100, -500)
+    inv.inputs[0].default_value = 1.0
+    links.new(blend.outputs[0], inv.inputs[1])
+    amt = nodes.new("ShaderNodeMath")
+    amt.operation = 'MULTIPLY_ADD'
+    amt.location = (60, -550)
+    links.new(inv.outputs[0], amt.inputs[0])
+    amt.inputs[1].default_value = 0.8
+    amt.inputs[2].default_value = 0.2
+    links.new(amt.outputs[0], depth.inputs[1])
+    height = nodes.new("ShaderNodeMath")
+    height.operation = 'MULTIPLY_ADD'
+    height.location = (300, -400)
+    links.new(fine.outputs["Fac"], height.inputs[0])
+    height.inputs[1].default_value = 0.25
+    links.new(depth.outputs[0], height.inputs[2])
+
     bump = nodes.new("ShaderNodeBump")
-    bump.location = (350, -250)
-    bump.inputs["Strength"].default_value = 0.6
-    links.new(vor.outputs["Distance"], bump.inputs["Height"])
+    bump.location = (550, -300)
+    bump.inputs["Strength"].default_value = 1.0
+    bump.inputs["Distance"].default_value = 0.03
+    links.new(height.outputs[0], bump.inputs["Height"])
     links.new(bump.outputs[0], bsdf.inputs["Normal"])
     return mat
 
 
 def make_needle_material(name):
-    mat = bpy.data.materials.new(name)
+    mat, nodes, links = _new_node_material(name)
     mat.diffuse_color = (0.1, 0.28, 0.06, 1.0)
-    mat.use_nodes = True
-    nt = mat.node_tree
-    nodes, links = nt.nodes, nt.links
-    nodes.clear()
     out = nodes.new("ShaderNodeOutputMaterial")
     out.location = (600, 0)
     bsdf = nodes.new("ShaderNodeBsdfPrincipled")
@@ -674,12 +885,76 @@ def make_needle_material(name):
     links.new(bsdf.outputs[0], out.inputs[0])
     attr = nodes.new("ShaderNodeAttribute")
     attr.location = (-300, 0)
-    attr.attribute_name = "pine_bark"   # per-tuft random value lives in the same attribute
+    attr.attribute_name = "pine_bark"
     col = _ramp(nodes, links, attr.outputs["Fac"],
                 [(0.0, (0.03, 0.09, 0.02, 1)), (0.5, (0.09, 0.24, 0.05, 1)),
                  (1.0, (0.30, 0.52, 0.10, 1))], 0, 0)
     links.new(col, bsdf.inputs["Base Color"])
     return mat
+
+
+def make_card_material(name):
+    """Alpha-textured needle cards (works in Cycles and EEVEE)."""
+    mat, nodes, links = _new_node_material(name)
+    mat.diffuse_color = (0.12, 0.3, 0.07, 1.0)
+    for attr_name, value in (("blend_method", 'HASHED'), ("shadow_method", 'HASHED')):
+        try:
+            setattr(mat, attr_name, value)
+        except Exception:
+            pass
+
+    out = nodes.new("ShaderNodeOutputMaterial")
+    out.location = (900, 0)
+    tex = nodes.new("ShaderNodeTexImage")
+    tex.location = (-500, 0)
+    tex.image = get_foliage_atlas()
+    tex.interpolation = 'Linear'
+
+    attr = nodes.new("ShaderNodeAttribute")
+    attr.location = (-500, -300)
+    attr.attribute_name = "pine_bark"
+    bright = nodes.new("ShaderNodeMath")
+    bright.operation = 'MULTIPLY_ADD'
+    bright.location = (-300, -300)
+    links.new(attr.outputs["Fac"], bright.inputs[0])
+    bright.inputs[1].default_value = 0.8
+    bright.inputs[2].default_value = 0.6
+
+    hsv = nodes.new("ShaderNodeHueSaturation")
+    hsv.location = (-150, 0)
+    links.new(tex.outputs["Color"], hsv.inputs["Color"])
+    links.new(bright.outputs[0], hsv.inputs["Value"])
+
+    bsdf = nodes.new("ShaderNodeBsdfPrincipled")
+    bsdf.location = (100, 150)
+    bsdf.inputs["Roughness"].default_value = 0.6
+    links.new(hsv.outputs[0], bsdf.inputs["Base Color"])
+    trans = nodes.new("ShaderNodeBsdfTranslucent")
+    trans.location = (100, -150)
+    links.new(hsv.outputs[0], trans.inputs["Color"])
+    leaf = nodes.new("ShaderNodeMixShader")
+    leaf.location = (400, 0)
+    leaf.inputs[0].default_value = 0.25
+    links.new(bsdf.outputs[0], leaf.inputs[1])
+    links.new(trans.outputs[0], leaf.inputs[2])
+
+    clear = nodes.new("ShaderNodeBsdfTransparent")
+    clear.location = (400, 200)
+    cut = nodes.new("ShaderNodeMixShader")
+    cut.location = (650, 0)
+    links.new(tex.outputs["Alpha"], cut.inputs[0])
+    links.new(clear.outputs[0], cut.inputs[1])
+    links.new(leaf.outputs[0], cut.inputs[2])
+    links.new(cut.outputs[0], out.inputs[0])
+    return mat
+
+
+def ensure_cycles_transparency(scene):
+    """Overlapping alpha cards need more transparent bounces than Cycles' default
+    (8), otherwise the inside of the crown renders black."""
+    cyc = getattr(scene, "cycles", None)
+    if cyc is not None and getattr(cyc, "transparent_max_bounces", 64) < 64:
+        cyc.transparent_max_bounces = 64
 
 
 def get_material(name, maker):
@@ -688,75 +963,36 @@ def get_material(name, maker):
     return mat if mat is not None else maker(name)
 
 
-def _build_icosphere(subdiv=1):
-    t = (1.0 + 5 ** 0.5) / 2.0
-    verts = [Vector(v).normalized() for v in (
-        (-1, t, 0), (1, t, 0), (-1, -t, 0), (1, -t, 0),
-        (0, -1, t), (0, 1, t), (0, -1, -t), (0, 1, -t),
-        (t, 0, -1), (t, 0, 1), (-t, 0, -1), (-t, 0, 1))]
-    faces = [(0, 11, 5), (0, 5, 1), (0, 1, 7), (0, 7, 10), (0, 10, 11),
-             (1, 5, 9), (5, 11, 4), (11, 10, 2), (10, 7, 6), (7, 1, 8),
-             (3, 9, 4), (3, 4, 2), (3, 2, 6), (3, 6, 8), (3, 8, 9),
-             (4, 9, 5), (2, 4, 11), (6, 2, 10), (8, 6, 7), (9, 8, 1)]
-    for _ in range(subdiv):
-        cache = {}
-
-        def mid(a, b):
-            key = (min(a, b), max(a, b))
-            if key not in cache:
-                verts.append((verts[a] + verts[b]).normalized())
-                cache[key] = len(verts) - 1
-            return cache[key]
-
-        new_faces = []
-        for a, b, c in faces:
-            ab, bc, ca = mid(a, b), mid(b, c), mid(c, a)
-            new_faces += [(a, ab, ca), (b, bc, ab), (c, ca, bc), (ab, bc, ca)]
-        faces = new_faces
-    return verts, faces
-
-
-ICOSPHERE = _build_icosphere(0)
-
-
 def create_tree_object(context, p, collection, location, name="Akamatsu", materials=None):
     tree = AkamatsuTree(p)
-    bark, needles = tree.build()
-    bark_mat, needle_mat = materials if materials else (None, None)
+    bark, foliage = tree.build()
+    bark_mat, leaf_mat = materials if materials else (None, None)
 
-    if p.separate_foliage and needles.faces:
+    if p.separate_foliage and foliage.faces:
         me = bark.to_mesh(name, "pine_bark")
         if bark_mat:
             me.materials.append(bark_mat)
         obj = bpy.data.objects.new(name, me)
         collection.objects.link(obj)
         obj.location = location
-        for i in range(len(needles.mat)):
-            needles.mat[i] = 0
-        nme = needles.to_mesh(name + "_Foliage", "pine_bark")
-        if needle_mat:
-            nme.materials.append(needle_mat)
-        nobj = bpy.data.objects.new(name + "_Foliage", nme)
-        collection.objects.link(nobj)
-        nobj.parent = obj
-        faces = len(bark.faces) + len(needles.faces)
+        foliage.mat = [0] * len(foliage.mat)
+        fme = foliage.to_mesh(name + "_Foliage", "pine_bark")
+        if leaf_mat:
+            fme.materials.append(leaf_mat)
+        fobj = bpy.data.objects.new(name + "_Foliage", fme)
+        collection.objects.link(fobj)
+        fobj.parent = obj
+        faces = len(bark.faces) + len(foliage.faces)
     else:
-        merged = bark
-        off = len(merged.verts)
-        merged.verts.extend(needles.verts)
-        merged.attr.extend(needles.attr)
-        merged.faces.extend(tuple(i + off for i in f) for f in needles.faces)
-        merged.uvs.extend(needles.uvs)
-        merged.mat.extend(needles.mat)
-        merged.smooth.extend(needles.smooth)
-        me = merged.to_mesh(name, "pine_bark")
+        bark.extend(foliage)
+        me = bark.to_mesh(name, "pine_bark")
         if bark_mat:
             me.materials.append(bark_mat)
-            me.materials.append(needle_mat)
+            me.materials.append(leaf_mat)
         obj = bpy.data.objects.new(name, me)
         collection.objects.link(obj)
         obj.location = location
-        faces = len(merged.faces)
+        faces = len(bark.faces)
     return obj, faces
 
 
@@ -776,20 +1012,20 @@ class AkamatsuTreeProps:
     seed: IntProperty(name="シード", default=7, min=0)
     height: FloatProperty(name="樹高", default=12.0, min=1.0, max=60.0, unit='LENGTH')
     trunk_radius: FloatProperty(name="幹の太さ(半径)", default=0.2, min=0.02, max=2.0, unit='LENGTH')
-    lean: FloatProperty(name="傾き(度)", default=8.0, min=0.0, max=60.0)
+    lean: FloatProperty(name="傾き(度)", default=6.0, min=0.0, max=60.0)
     lean_direction: FloatProperty(name="傾く方向(度)", default=30.0, min=0.0, max=360.0)
-    trunk_bend: FloatProperty(name="幹の曲がり", default=0.5, min=0.0, max=2.0)
+    trunk_bend: FloatProperty(name="幹の曲がり", default=0.6, min=0.0, max=2.0)
     leaders: IntProperty(name="主幹の分かれ", default=1, min=0, max=4,
                          description="樹冠部で上に伸びる副主幹の数")
-    crown_start: FloatProperty(name="枝下高(比率)", default=0.42, min=0.05, max=0.9,
+    crown_start: FloatProperty(name="枝下高(比率)", default=0.45, min=0.05, max=0.9,
                                description="枝が始まる高さ(樹高に対する比率)")
     crown_flatness: FloatProperty(name="樹冠の平たさ", default=0.2, min=0.0, max=1.0,
                                   description="大きいほど上部の枝も長く、傘状の樹冠になります")
-    branch_count: IntProperty(name="主枝の数", default=26, min=1, max=60)
+    branch_count: IntProperty(name="主枝の数", default=24, min=1, max=60)
     branch_length: FloatProperty(name="主枝の長さ(比率)", default=0.24, min=0.05, max=1.0)
     branch_droop: FloatProperty(name="枝の垂れ", default=0.4, min=0.0, max=2.0)
-    branch_upturn: FloatProperty(name="枝先の反り上がり", default=0.7, min=0.0, max=2.0)
-    sub_branches: IntProperty(name="小枝の数", default=6, min=0, max=20)
+    branch_upturn: FloatProperty(name="枝先の反り上がり", default=0.6, min=0.0, max=2.0)
+    sub_branches: IntProperty(name="小枝の数", default=7, min=0, max=20)
     dead_stubs: IntProperty(name="枯れ枝の跡", default=4, min=0, max=40)
     red_bark_height: FloatProperty(name="赤い樹皮の始まり", default=0.35, min=0.0, max=1.0,
                                    description="これより上の幹が赤褐色になります(樹高比)")
@@ -798,23 +1034,23 @@ class AkamatsuTreeProps:
     foliage_mode: EnumProperty(
         name="葉の作り方",
         items=(
-            ('CLUMP', "葉の塊(軽量)", "緑の塊とトゲ状の縁で葉を表現。背景・林向き"),
+            ('CARD', "葉カード(軽量)", "針葉テクスチャを貼った交差板。背景・林向き"),
             ('NEEDLE', "針葉(詳細)", "針葉を1本ずつ生成。近景向き(重い)"),
         ),
-        default='CLUMP',
+        default='CARD',
     )
-    clump_size: FloatProperty(name="葉の塊の大きさ", default=0.8, min=0.05, max=5.0, unit='LENGTH')
-    clump_spikes: IntProperty(name="房の針の数", default=28, min=0, max=120,
-                              description="葉の塊から放射状に伸びる針葉束(三角形)の数。輪郭が松らしくなります")
+    card_size: FloatProperty(name="葉カードの大きさ", default=1.1, min=0.1, max=5.0, unit='LENGTH')
+    cards_per_tuft: IntProperty(name="房あたりのカード数", default=3, min=1, max=6,
+                                description="1つの葉の房で交差させるカードの枚数")
     needle_length: FloatProperty(name="針葉の長さ", default=0.13, min=0.02, max=0.5, unit='LENGTH')
     needles_per_tuft: IntProperty(name="新梢あたりの針葉数", default=16, min=3, max=120)
     shoots_per_tuft: IntProperty(name="房あたりの新梢数", default=4, min=1, max=12,
                                  description="葉の房を構成する若い枝(新梢)の数")
-    foliage_density: FloatProperty(name="葉の密度", default=0.9, min=0.1, max=4.0)
-    foliage_extent: FloatProperty(name="葉の付く範囲", default=0.65, min=0.05, max=1.0,
+    foliage_density: FloatProperty(name="葉の密度", default=1.4, min=0.1, max=4.0)
+    foliage_extent: FloatProperty(name="葉の付く範囲", default=0.75, min=0.05, max=1.0,
                                   description="枝先からどこまで葉が付くか(枝の長さに対する比率)")
 
-    trunk_sides: IntProperty(name="幹の分割数", default=12, min=5, max=64)
+    trunk_sides: IntProperty(name="幹の分割数", default=20, min=5, max=64)
     branch_sides: IntProperty(name="枝の分割数", default=6, min=3, max=32)
     make_materials: BoolProperty(name="マテリアルを作成", default=True)
     separate_foliage: BoolProperty(name="葉を別オブジェクトに", default=False)
@@ -841,8 +1077,8 @@ class AkamatsuTreeProps:
         sub = box.column()
         sub.active = self.make_needles
         sub.prop(self, "foliage_mode")
-        if self.foliage_mode == 'CLUMP':
-            keys = ("clump_size", "clump_spikes")
+        if self.foliage_mode == 'CARD':
+            keys = ("card_size", "cards_per_tuft")
         else:
             keys = ("needle_length", "needles_per_tuft", "shoots_per_tuft")
         for k in keys + ("foliage_density", "foliage_extent"):
@@ -859,8 +1095,11 @@ TREE_KEYS = tuple(AkamatsuTreeProps.__annotations__.keys())
 def _materials(p):
     if not p.make_materials:
         return None
-    return (get_material("Akamatsu_Bark", make_bark_material),
-            get_material("Akamatsu_Needles", make_needle_material))
+    if p.foliage_mode == 'CARD':
+        leaf = get_material("Akamatsu_FoliageCards", make_card_material)
+    else:
+        leaf = get_material("Akamatsu_Needles", make_needle_material)
+    return get_material("Akamatsu_Bark", make_bark_material), leaf
 
 
 class AKAMATSU_OT_generate(AkamatsuTreeProps, bpy.types.Operator):
@@ -879,6 +1118,8 @@ class AKAMATSU_OT_generate(AkamatsuTreeProps, bpy.types.Operator):
     def execute(self, context):
         for o in context.selected_objects:
             o.select_set(False)
+        if self.foliage_mode == 'CARD':
+            ensure_cycles_transparency(context.scene)
         obj, faces = create_tree_object(context, self, context.collection,
                                         context.scene.cursor.location.copy(),
                                         materials=_materials(self))
@@ -899,7 +1140,7 @@ class AKAMATSU_OT_forest(AkamatsuTreeProps, bpy.types.Operator):
     area_y: FloatProperty(name="範囲 Y", default=20.0, min=1.0, unit='LENGTH')
     min_spacing: FloatProperty(name="最小間隔", default=4.0, min=0.0, unit='LENGTH')
     height_variation: FloatProperty(name="樹高のばらつき", default=0.3, min=0.0, max=0.9)
-    lean_max: FloatProperty(name="傾きの最大(度)", default=14.0, min=0.0, max=45.0)
+    lean_max: FloatProperty(name="傾きの最大(度)", default=12.0, min=0.0, max=45.0)
     forest_seed: IntProperty(name="配置シード", default=1, min=0)
 
     @classmethod
@@ -921,6 +1162,8 @@ class AKAMATSU_OT_forest(AkamatsuTreeProps, bpy.types.Operator):
         rng = random.Random(self.forest_seed)
         base = {k: getattr(self, k) for k in TREE_KEYS}
         mats = _materials(self)
+        if self.foliage_mode == 'CARD':
+            ensure_cycles_transparency(context.scene)
 
         coll = bpy.data.collections.new("Akamatsu_Forest")
         context.scene.collection.children.link(coll)
@@ -942,7 +1185,7 @@ class AKAMATSU_OT_forest(AkamatsuTreeProps, bpy.types.Operator):
             p.seed = rng.randrange(1 << 30)
             p.height = self.height * k
             p.trunk_radius = self.trunk_radius * k
-            p.clump_size = self.clump_size * (0.6 + 0.4 * k)
+            p.card_size = self.card_size * (0.6 + 0.4 * k)
             p.lean = rng.uniform(0.0, self.lean_max)
             p.lean_direction = rng.uniform(0.0, 360.0)
             p.leaders = rng.choice((0, 1, 1, 2)) if self.leaders else 0
@@ -954,9 +1197,9 @@ class AKAMATSU_OT_forest(AkamatsuTreeProps, bpy.types.Operator):
         return {'FINISHED'}
 
 
-GARDEN_PRESET = dict(style='GARDEN', branch_count=9, crown_start=0.35, lean=22.0, trunk_bend=0.9,
-                     branch_length=0.38, foliage_extent=0.3, needles_per_tuft=16, shoots_per_tuft=7,
-                     foliage_density=1.6, clump_size=0.6, height=5.0, trunk_radius=0.16,
+GARDEN_PRESET = dict(style='GARDEN', branch_count=9, crown_start=0.35, lean=22.0, trunk_bend=1.0,
+                     branch_length=0.38, foliage_extent=0.5, needles_per_tuft=16, shoots_per_tuft=7,
+                     foliage_density=2.6, card_size=0.75, sub_branches=8, cards_per_tuft=4, height=5.0, trunk_radius=0.16,
                      leaders=0, dead_stubs=0)
 
 
@@ -979,6 +1222,7 @@ class AKAMATSU_PT_panel(bpy.types.Panel):
             setattr(op, k, v)
         layout.label(text="生成後: 左下の「最後の操作を調整」", icon='INFO')
         layout.label(text="パネルで形を調整できます")
+        layout.label(text="葉はマテリアルプレビュー/レンダーで表示", icon='SHADING_RENDERED')
 
 
 def menu_func(self, context):
