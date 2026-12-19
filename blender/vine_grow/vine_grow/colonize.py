@@ -62,10 +62,11 @@ class Pusher:
         return p, hit.normal
 
 
-def _curl(tree, start, d, n, length, step, coils, push, rng, kind):
-    """Spiral tendril continuing from node `start`."""
+def _curl(tree, start, d, n, length, step, coils, push, rng, kind, flat=False):
+    """Spiral tendril continuing from node `start`. flat=True: it curls lying along the surface
+    (axis = surface normal) instead of rising out of it like a pigtail."""
     steps = max(3, int(length / step))
-    axis = d.cross(n)
+    axis = Vector(n) if flat else d.cross(n)
     if axis.length_squared < 1e-8:
         axis = d.cross(UP) if abs(d.dot(UP)) < 0.9 else d.cross(Vector((1.0, 0.0, 0.0)))
     axis.normalize()
@@ -75,7 +76,8 @@ def _curl(tree, start, d, n, length, step, coils, push, rng, kind):
         u = j / steps
         ang = coils * math.tau / steps * (0.2 + 1.8 * u)  # tighter toward the tip
         d = Matrix.Rotation(ang * side, 3, axis) @ d
-        axis = (Matrix.Rotation(0.15 * side, 3, d) @ axis).normalized()  # 3D corkscrew
+        if not flat:
+            axis = (Matrix.Rotation(0.15 * side, 3, d) @ axis).normalized()  # 3D corkscrew
         pos, nn = push(pos + d * step)
         cur = tree.add(pos, cur, d.copy(), nn, kind, tree.phase[cur])
     return cur

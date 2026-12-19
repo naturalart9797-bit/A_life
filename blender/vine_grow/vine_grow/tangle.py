@@ -356,9 +356,10 @@ class Grower:
         P, rng, tree = self.P, self.rng, self.tree
         step = self.step * 1.3
         n = tree.normal[cur]
-        d = (tree.dir[cur] * 0.6 + n * rng.uniform(0.8, 1.5)).normalized()
-        # a short shoot (a few cm, like a young tip that has lost its hold), not a long streamer
-        length = self.curl_len * rng.uniform(1.0, 2.8)
+        # it carries on the way it was growing, lifting only a little off the body
+        d = (tree.dir[cur] + n * rng.uniform(0.15, 0.45)).normalized()
+        # a short, soft shoot (a young tip that has lost its hold), not a wire sticking out
+        length = self.curl_len * rng.uniform(0.8, 2.0)
         steps = max(3, int(length / step))
         seed = Vector((rng.uniform(0, 500), rng.uniform(0, 500), rng.uniform(0, 500)))
         r0 = self.radii[cur]
@@ -367,15 +368,15 @@ class Grower:
         for j in range(steps):
             u = (j + 1) / steps
             w = noise.noise_vector(seed + Vector((j * step / self.curl_len * 0.5, 0.0, 0.0)))
-            # gravity bends it more the further it gets from the body (the thin end is weaker)
-            sag = P.gravity * 0.18 * (0.3 + u) / stiff
-            d = (d + w * (0.1 + P.curl * 0.12) - UP * sag).normalized()
+            # it starts to sag at once and more toward the thin end, so it hangs in a soft arc
+            sag = P.gravity * 0.22 * (0.5 + u) / stiff
+            d = (d + w * (0.06 + P.curl * 0.08) - UP * sag).normalized()
             pos, nn = self.push(pos + d * step)
             cur = self.add(pos, cur, d.copy(), nn, 1, vid, max(r_end, r0 * (1.0 - u) + r_end * u))
-        # the hanging tip ends in a small curl
+        # the hanging tip ends in a small hook
         before = len(tree.pos)
-        colonize._curl(tree, cur, d, tree.normal[cur], self.curl_len * rng.uniform(0.3, 0.6), self.step * 0.5,
-                       rng.uniform(1.5, 3.0), self.push, rng, 2)
+        colonize._curl(tree, cur, d, tree.normal[cur], self.curl_len * rng.uniform(0.15, 0.3), self.step * 0.5,
+                       rng.uniform(0.6, 1.2), self.push, rng, 2, flat=True)
         self.radii.extend([max(self.r_lo * 0.45, r_end * 0.8)] * (len(tree.pos) - before))
         return -1
 
@@ -392,8 +393,9 @@ class Grower:
                 self.coil_around(idx, tgt, rt)
             else:
                 before = len(tree.pos)
-                colonize._curl(tree, idx, tree.dir[idx], tree.normal[idx], self.curl_len * rng.uniform(0.4, 0.8),
-                               self.step * 0.4, rng.uniform(1.5, 3.0), self.push, rng, 2)
+                # nothing to hold on to: a small curl lying along the body, not a pigtail standing up
+                colonize._curl(tree, idx, tree.dir[idx], tree.normal[idx], self.curl_len * rng.uniform(0.25, 0.5),
+                               self.step * 0.4, rng.uniform(1.0, 2.0), self.push, rng, 2, flat=True)
                 self.radii.extend([rt] * (len(tree.pos) - before))
 
     def coil_around(self, idx, tgt, rt):

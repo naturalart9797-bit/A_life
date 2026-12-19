@@ -30,7 +30,7 @@ def _point_props():
                                    description="節ごとに脇枝が出る確率"),
         'internode': FloatProperty(name="節の間隔", default=0.018, min=0.003, soft_max=0.2, unit="LENGTH",
                                  description="茎の節（少しふくらむ所。脇枝・巻きひげが出る）の間隔"),
-        'fine_aerial': FloatProperty(name="垂れ下がる先端", default=0.2, min=0.0, max=1.0, subtype="FACTOR",
+        'fine_aerial': FloatProperty(name="垂れ下がる先端", default=0.1, min=0.0, max=1.0, subtype="FACTOR",
                                    description="つるの先端のうち、体を離れて空中へ伸び、下に垂れ下がるものの割合"),
         'fine_step': FloatProperty(name="細かさ（ステップ）", default=0.0025, min=0.0003, soft_max=0.02, unit="LENGTH",
                                  description="つるの節の間隔。小さいほど細かく曲がる（重くなる）"),
