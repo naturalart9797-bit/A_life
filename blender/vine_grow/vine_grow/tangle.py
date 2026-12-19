@@ -170,18 +170,6 @@ def _floor(here, home):
     return max(here * 0.7, home * 0.35)
 
 
-def _no_rise(v, gravity, n):
-    """With gravity on, a shoot in the air never heads upward (no vines standing up): it goes out
-    sideways or down and then hangs."""
-    if gravity > 0.0 and v.z > 0.0:
-        v = Vector((v.x, v.y, 0.0))
-        if v.length_squared < 1e-10:  # straight up: go out sideways instead
-            v = Vector((n.x, n.y, 0.0))
-            if v.length_squared < 1e-10:
-                v = Vector((1.0, 0.0, 0.0))
-    return v.normalized()
-
-
 def _smooth01(x):
     x = max(0.0, min(1.0, x))
     return x * x * (3.0 - 2.0 * x)
@@ -367,15 +355,25 @@ class Grower:
         P, rng, tree = self.P, self.rng, self.tree
         step = self.step * 1.3
         n = tree.normal[cur]
-        d = _no_rise(tree.dir[cur] + n * rng.uniform(0.6, 1.6) - UP * P.gravity * 0.4, P.gravity, n)
+        d = (tree.dir[cur] + n * rng.uniform(0.6, 1.6)).normalized()
         length = self.mean_len * rng.uniform(0.05, 0.15)
         steps = max(3, int(length / step))
         seed = Vector((rng.uniform(0, 500), rng.uniform(0, 500), rng.uniform(0, 500)))
         r0 = self.radii[cur]
         pos = tree.pos[cur]
+        # Gravity: the shoot bends down along a smooth arc, a little at first and more toward its
+        # thin, weak end, so it leaves the body and then hangs.
+        total = min(math.pi, 0.9 * P.gravity)
+        weights = [0.4 + 1.2 * (j + 1) / steps for j in range(steps)]
+        wsum = sum(weights)
+        down = -UP
         for j in range(steps):
             w = noise.noise_vector(seed + Vector((j * step / self.curl_len * 0.5, 0.0, 0.0)))
-            d = _no_rise(d + w * (0.15 + P.curl * 0.2) - UP * (P.gravity * 0.03), P.gravity, n)
+            d = (d + w * (0.15 + P.curl * 0.2)).normalized()
+            axis = d.cross(down)
+            if axis.length_squared > 1e-10:
+                to_down = d.angle(down)
+                d = (Matrix.Rotation(min(to_down, total * weights[j] / wsum), 3, axis.normalized()) @ d).normalized()
             pos, nn = self.push(pos + d * step)
             u = (j + 1) / steps
             cur = self.add(pos, cur, d.copy(), nn, 1, vid, max(r_end, r0 * (1.0 - u) + r_end * u))
