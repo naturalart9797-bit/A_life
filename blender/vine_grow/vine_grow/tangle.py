@@ -357,7 +357,8 @@ class Grower:
         step = self.step * 1.3
         n = tree.normal[cur]
         d = (tree.dir[cur] * 0.6 + n * rng.uniform(0.8, 1.5)).normalized()
-        length = self.mean_len * rng.uniform(0.15, 0.5)
+        # a short shoot (a few cm, like a young tip that has lost its hold), not a long streamer
+        length = self.curl_len * rng.uniform(1.0, 2.8)
         steps = max(3, int(length / step))
         seed = Vector((rng.uniform(0, 500), rng.uniform(0, 500), rng.uniform(0, 500)))
         r0 = self.radii[cur]
