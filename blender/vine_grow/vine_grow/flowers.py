@@ -1,10 +1,12 @@
 """Flowers along the vines, modelled on a pumpkin (Cucurbita) flower.
 
-A funnel-to-bell shaped corolla of five fused petals: a narrow tube at the
-base that widens into a bell and opens into five pointed, slightly recurved
-lobes, with faint ribs running up the middle of each petal. Inside stands the
-stamen / style column. The flower sits on a short pedicel with a small green
-calyx and faces away from the body. Every vertex is pushed out of the body.
+A shallow corolla of five fused petals: a short tube at the base that widens
+into an open bowl and five broad pointed, slightly recurved lobes, with faint
+ribs running up the middle of each petal. Inside stands the stamen / style
+column. The corolla grows out of a small rounded green receptacle with five
+narrow sepals, its base shading from green through pale yellow to the petal
+colour; the pedicel bends to run straight into the receptacle. The flower
+faces away from the body. Every vertex is pushed out of the body.
 """
 
 import math
@@ -64,15 +66,19 @@ def _flower(b, tree, radii, i, P, scale, push, rng, w, dist):
     center = Vector(P.flower_center_color)
     green = Vector(P.leaf_color)
 
-    # pedicel: a short green stalk out from the stem, the flower facing away from the body
+    # pedicel: a short green stalk out from the stem, the flower facing away from the body.
+    # It leaves the stem sideways and bends so that it runs straight into the flower base.
     side = 1.0 if rng.random() < 0.5 else -1.0
     axis = (nb * 0.9 + s * side * 0.35 + t * 0.2 + UP * 0.25 + colonize._rand_unit(rng) * 0.3).normalized()
-    pl = L * rng.uniform(0.5, 0.9)
-    base, _ = push(stem + (s * side * 0.6 + nb).normalized() * pl)
+    pl = L * rng.uniform(0.45, 0.75)
+    base, _ = push(stem + (s * side * 0.3 + nb + axis).normalized() * pl + axis * (L * 0.12))
     rr = max(radii[i] * 0.6, L * 0.035)
-    mid = push(stem.lerp(base, 0.5) + nb * pl * 0.15)[0]
+    foot = base - axis * (L * 0.12)  # bottom of the receptacle
+    p1 = push(stem + nb * (pl * 0.3))[0]
+    p2 = push(foot - axis * (pl * 0.3))[0]
     n0 = len(b.verts)
-    tube(b, [stem, mid, base], [nb, nb, nb], [rr, rr * 0.9, rr * 0.85], [w] * 3, [dist] * 3, [0.0] * 3, 5)
+    tube(b, [stem, p1, p2, push(foot)[0]], [nb] * 4, [rr, rr * 0.95, rr * 0.9, rr * 0.9],
+         [w] * 4, [dist] * 4, [0.0] * 4, 5)
     for v in range(n0, len(b.verts)):
         b.col_of[v] = _rgba(green)
 
@@ -81,22 +87,33 @@ def _flower(b, tree, radii, i, P, scale, push, rng, w, dist):
     Y = axis.cross(X).normalized()
     twist = rng.uniform(0.0, math.tau)
     opening = max(0.05, min(1.0, P.flower_open * rng.uniform(0.85, 1.1)))
+    DEPTH = 0.5  # height of the corolla / L: a short tube opening into a shallow bowl
 
-    def place(u, th, r_scale=1.0, lift=0.0):
-        """u: 0 at the base of the tube -> 1 at the rim; th: angle around the axis."""
-        # profile: narrow tube widening into a bell; the lobes flare out (more when open)
-        r = 0.1 + 0.28 * u ** 1.3 + opening * 0.9 * max(0.0, u - 0.7) ** 1.3
-        h = u - opening * 0.35 * max(0.0, u - 0.75) ** 1.5  # the flared lobes bend outward
-        rib = 0.045 * max(0.0, math.cos(5.0 * th)) ** 3 * u  # a ridge up the middle of each petal
-        r = (r + rib) * r_scale
+    def ring_at(h, r, th):
         d = X * math.cos(th + twist) + Y * math.sin(th + twist)
-        p = base + (axis * (h * L + lift * L)) + d * (r * L)
-        return push(p)[0]
+        return push(base + axis * (h * L) + d * (r * L))[0]
+
+    def place(u, th, lift=0.0):
+        """u: 0 at the base of the tube -> 1 at the rim; th: angle around the axis."""
+        # profile: short narrow tube widening into a shallow bowl; the lobes flare out (more when open)
+        r = 0.09 + 0.33 * u ** 1.1 + opening * 0.55 * max(0.0, u - 0.55) ** 1.2
+        h = DEPTH * u - opening * 0.15 * max(0.0, u - 0.7) ** 1.5  # the flared lobes bend outward
+        rib = 0.04 * max(0.0, math.cos(5.0 * th)) ** 3 * u  # a ridge up the middle of each petal
+        return ring_at(h + lift, r + rib, th)
 
     def lobe(th):
         """1 at the middle of a petal (pointed lobe tip), 0 in the V notch between two petals."""
         x = (th * 5.0 / math.tau) % 1.0  # 0 / 1 = middle of a petal, 0.5 = notch
         return max(0.0, 1.0 - 2.0 * min(x, 1.0 - x)) ** 0.6
+
+    # base colour of the corolla: green where it leaves the receptacle, through pale yellow to the petal colour
+    base_green = green.lerp(center, 0.6)
+    pale = petal.lerp(center, 0.5)
+
+    def corolla_col(u):
+        if u < 0.1:
+            return base_green.lerp(pale, u / 0.1)  # (the inside floor of the throat is pale yellow)
+        return pale.lerp(petal, min(1.0, (u - 0.1) / 0.3))
 
     # corolla: rings from the base up to a rim cut into five pointed lobes
     rings = []
@@ -109,38 +126,66 @@ def _flower(b, tree, radii, i, P, scale, push, rng, w, dist):
             u = f * umax
             tipcurl = -0.06 * opening * max(0.0, f - 0.8) / 0.2 * lobe(th)  # lobe tips curl back a little
             v = b.vert(place(u, th, lift=tipcurl), w, dist, 1.0)
-            col = petal.lerp(center * 0.5 + petal * 0.5, max(0.0, 0.45 - u) / 0.45 * 0.6)  # warmer deep inside
-            b.col_of[v] = _rgba(col)
+            b.col_of[v] = _rgba(corolla_col(u))
             ring.append(v)
         rings.append(ring)
     for r0, r1 in zip(rings[:-1], rings[1:]):
         for j in range(N_AROUND):
             j2 = (j + 1) % N_AROUND
             b.faces.append((r0[j], r0[j2], r1[j2], r1[j]))
-    # close the bottom of the tube
-    bottom = b.vert(push(base + axis * (-0.02 * L))[0], w, dist, 1.0)
-    b.col_of[bottom] = _rgba(green)
-    for j in range(N_AROUND):
-        b.faces.append((bottom, rings[0][(j + 1) % N_AROUND], rings[0][j]))
 
-    # calyx: five narrow green sepals hugging the base of the tube
+    # floor of the throat: closes the bottom of the corolla in its warm base colour
+    floor = b.vert(push(base + axis * (L * 0.01))[0], w, dist, 1.0)
+    b.col_of[floor] = _rgba(pale.lerp(center, 0.5))
+    for j in range(N_AROUND):
+        b.faces.append((floor, rings[0][j], rings[0][(j + 1) % N_AROUND]))
+
+    # receptacle: a small green funnel widening smoothly from the end of the pedicel to the base of the tube
+    # (closes the bottom; its rim overlaps the corolla so there is no seam)
+    rec_prof = [(-0.12, rr / L), (-0.08, 0.05), (-0.04, 0.075), (0.0, 0.098), (0.04, 0.116)]
+    rec = []
+    for h, r in rec_prof:
+        ring = []
+        for j in range(N_AROUND // 2):
+            v = b.vert(ring_at(h, r, math.tau * j / (N_AROUND // 2)), w, dist, 1.0)
+            b.col_of[v] = _rgba(green)
+            ring.append(v)
+        rec.append(ring)
+    n = N_AROUND // 2
+    for r0, r1 in zip(rec[:-1], rec[1:]):
+        for j in range(n):
+            b.faces.append((r0[j], r0[(j + 1) % n], r1[(j + 1) % n], r1[j]))
+    bottom = b.vert(push(foot)[0], w, dist, 1.0)
+    b.col_of[bottom] = _rgba(green)
+    for j in range(n):
+        b.faces.append((bottom, rec[0][(j + 1) % n], rec[0][j]))
+
+    # calyx: five narrow pointed green sepals from the rim of the receptacle, spreading under the corolla
     for k in range(5):
         th = math.tau * (k + 0.5) / 5
         d = X * math.cos(th + twist) + Y * math.sin(th + twist)
-        p0 = place(0.02, th + 0.0, r_scale=1.05)
-        p1 = push(base + axis * (L * 0.28) + d * (L * 0.24))[0]
-        p2 = push(base + axis * (L * 0.38) + d * (L * 0.34))[0]
-        n1 = len(b.verts)
-        tube(b, [p0, p1, p2], [d, d, d], [L * 0.03, L * 0.022, L * 0.008], [w] * 3, [dist] * 3, [0.0] * 3, 4)
-        for v in range(n1, len(b.verts)):
-            b.col_of[v] = _rgba(green)
+        e = axis.cross(d).normalized()
+        half = L * 0.022
+        pts = [(0.03, 0.11), (0.05, 0.16), (0.07, 0.21), (0.08, 0.25)]
+        wid = [1.0, 0.8, 0.45, 0.0]
+        vs = []
+        for (h, r), wd in zip(pts, wid):
+            c = push(base + axis * (h * L) + d * (r * L))[0]
+            pair = []
+            for sgn in (-1.0, 1.0):
+                v = b.vert(c + e * (sgn * half * wd), w, dist, 1.0)
+                b.col_of[v] = _rgba(green)
+                pair.append(v)
+            vs.append(pair)
+        for p0, p1 in zip(vs[:-1], vs[1:]):
+            b.faces.append((p0[0], p0[1], p1[1], p1[0]))
 
     # stamen / style column in the middle, with a swollen head
-    c0 = base + axis * (L * 0.05)
-    c1 = base + axis * (L * 0.38)
-    c2 = base + axis * (L * 0.5)
+    c0 = base + axis * (L * 0.03)
+    c1 = base + axis * (L * 0.24)
+    c2 = base + axis * (L * 0.33)
     n2 = len(b.verts)
-    tube(b, [push(c0)[0], push(c1)[0], push(c2)[0]], [X, X, X], [L * 0.06, L * 0.05, L * 0.09],
+    tube(b, [push(c0)[0], push(c1)[0], push(c2)[0]], [X, X, X], [L * 0.075, L * 0.05, L * 0.09],
          [w] * 3, [dist] * 3, [0.0] * 3, 8)
     for v in range(n2, len(b.verts)):
         b.col_of[v] = _rgba(center)

@@ -79,7 +79,7 @@ def _point_props():
         "flower_size": FloatProperty(name="花の大きさ", default=0.012, min=0.001, soft_max=0.2, unit="LENGTH",
                                      description="花（花冠）の長さ"),
         "flower_open": FloatProperty(name="花の開き", default=0.8, min=0.0, max=1.0, subtype="FACTOR",
-                                     description="0: つぼみに近い釣り鐘形 / 1: 大きく開いて花びらの先が反る"),
+                                     description="0: すぼまった形 / 1: 大きく開いて花びらの先が反る"),
         "flower_color": FloatVectorProperty(name="花の色", subtype="COLOR", size=3, min=0.0, max=1.0,
                                             default=(0.9, 0.9, 0.88)),
         "flower_center_color": FloatVectorProperty(name="花の中心の色", subtype="COLOR", size=3, min=0.0, max=1.0,
