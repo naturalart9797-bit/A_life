@@ -367,6 +367,19 @@ class Grower:
         weights = [0.4 + 1.2 * (j + 1) / steps for j in range(steps)]
         wsum = sum(weights)
         down = -UP
+        # It may not float further from the body than the vines lying on it do (no gaps, e.g. where
+        # the back of the head overhangs the nape): beyond that it is drawn back and drapes on the body.
+        limit = self.clear + self.spread + self.r_hi * 2.0
+
+        def hold(p):
+            p, nn = self.push(p)
+            h = self.sampler.nearest(p)
+            if h is not None:
+                off = p - h.loc
+                if off.length > limit:
+                    p = h.loc + off.normalized() * limit
+            return p, nn
+
         for j in range(steps):
             w = noise.noise_vector(seed + Vector((j * step / self.curl_len * 0.5, 0.0, 0.0)))
             d = (d + w * (0.15 + P.curl * 0.2)).normalized()
@@ -374,13 +387,16 @@ class Grower:
             if axis.length_squared > 1e-10:
                 to_down = d.angle(down)
                 d = (Matrix.Rotation(min(to_down, total * weights[j] / wsum), 3, axis.normalized()) @ d).normalized()
-            pos, nn = self.push(pos + d * step)
+            new, nn = hold(pos + d * step)
+            if (new - pos).length_squared > 1e-16:
+                d = (new - pos).normalized()  # follow the body where it was drawn back
+            pos = new
             u = (j + 1) / steps
             cur = self.add(pos, cur, d.copy(), nn, 1, vid, max(r_end, r0 * (1.0 - u) + r_end * u))
         # an aerial tip always ends in a curl
         before = len(tree.pos)
         colonize._curl(tree, cur, d, tree.normal[cur], self.curl_len * rng.uniform(0.4, 0.8), self.step * 0.5,
-                       rng.uniform(1.5, 3.0), self.push, rng, 2)
+                       rng.uniform(1.5, 3.0), hold, rng, 2)
         self.radii.extend([max(self.r_lo * 0.45, r_end * 0.8)] * (len(tree.pos) - before))
         return -1
 
