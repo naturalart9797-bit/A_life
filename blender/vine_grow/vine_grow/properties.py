@@ -74,7 +74,7 @@ def _point_props():
                                     description="葉先の垂れ下がり"),
         "leaf_face": FloatProperty(name="外を向く強さ", default=0.6, min=0.0, max=1.0, subtype="FACTOR",
                                    description="葉の表を体の外側（光の来る方）へ向ける強さ。0でばらばら"),
-        "flower_density": FloatProperty(name="花の密度", default=1.0, min=0.0, soft_max=40.0,
+        "flower_density": FloatProperty(name="花の密度", default=0.6, min=0.0, soft_max=40.0,
                                         description="茎 1m あたりに付く花の数。0 で花なし"),
         "flower_size": FloatProperty(name="花の大きさ", default=0.012, min=0.001, soft_max=0.2, unit="LENGTH",
                                      description="花（花冠）の長さ"),

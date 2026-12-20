@@ -11,7 +11,8 @@ faces away from the body. Every vertex is pushed out of the body.
 
 import math
 
-from mathutils import Matrix, Vector
+from mathutils import Vector
+from mathutils.kdtree import KDTree
 
 from . import colonize
 from .mesh import tube
@@ -23,6 +24,20 @@ UP = Vector((0.0, 0.0, 1.0))
 
 def build(b, tree, radii, owner, params, scale, push, rng, node_weights, node_dist):
     """Add flowers to MeshBuilder `b` (vertex colours in b.col_of). Returns the number of flowers."""
+    n = len(tree.pos)
+    kd = KDTree(max(1, n))
+    for k in range(n):
+        kd.insert(tree.pos[k], k)
+    kd.balance()
+    r_max = max(radii) if radii else 0.0
+
+    def free(p, rad, attach, keep):
+        """True if no stem passes within `rad` of p (ignoring the stem right at the attachment point)."""
+        for _co, k, d in kd.find_range(p, rad + r_max):
+            if d < rad + radii[k] and (tree.pos[k] - attach).length > keep:
+                return False
+        return True
+
     count = 0
     # the stem length is counted on across all chains: most branches are shorter than the
     # spacing between two flowers, so restarting the count on every branch would leave them bare
@@ -37,15 +52,17 @@ def build(b, tree, radii, owner, params, scale, push, rng, node_weights, node_di
                 continue
             spacing = 1.0 * scale / P.flower_density  # flower_density = flowers per 1 m of stem
             if nxt is None:
-                nxt = spacing * rng.uniform(0.2, 1.0)
+                nxt = spacing * rng.uniform(0.1, 1.0)
             acc += (tree.pos[i] - tree.pos[a]).length
             if acc < nxt:
                 continue
-            nxt = acc + spacing * rng.uniform(0.6, 1.4)
-            count += 1
             rand_of = getattr(b, "rand_of", None)
             b.cur_rand = rand_of(i) if rand_of else 0.0
-            _flower(b, tree, radii, i, P, scale, push, rng, node_weights(i), node_dist(i))
+            if _flower(b, tree, radii, a, i, P, scale, push, rng, node_weights(i), node_dist(i), free):
+                count += 1
+                nxt = acc + spacing * rng.uniform(0.3, 1.7)  # irregular spacing
+            else:
+                nxt = acc + spacing * 0.05  # no room here (a stem would pass through it): try a bit further on
     return count
 
 
@@ -53,26 +70,90 @@ def _rgba(c):
     return (min(c.x, 1.0), min(c.y, 1.0), min(c.z, 1.0), 1.0)
 
 
-def _flower(b, tree, radii, i, P, scale, push, rng, w, dist):
-    stem = tree.pos[i]
+LIFTS = (0.0, 0.25, 0.5, 0.75, 1.0, 1.5)  # extra stalk length / L tried where the vines are dense
+DEPTH = 0.32  # height of the corolla / L: a very short tube opening into a shallow dish
+
+
+def _radius(u, opening):
+    """Corolla radius / L at u (0 = base of the tube, 1 = rim), without the petal ribs."""
+    return 0.09 + 0.33 * u ** 1.1 + opening * 0.55 * max(0.0, u - 0.55) ** 1.2
+
+
+def _height(u, opening):
+    """Corolla height / L at u; the flared lobes bend outward."""
+    return DEPTH * u - opening * 0.15 * max(0.0, u - 0.7) ** 1.5
+
+
+def _clear(base, axis, L, opening, stem, keep, free):
+    """True if no stem passes through the corolla (sampled on its surface) or the receptacle."""
+    X = axis.orthogonal().normalized()
+    Y = axis.cross(X).normalized()
+    if not free(base, L * 0.12, stem, keep):
+        return False
+    for u in (0.15, 0.35, 0.55, 0.75, 0.9, 1.0):
+        r = _radius(u, opening) * L
+        h = _height(u, opening) * L
+        n = max(6, int(math.tau * r / (L * 0.1)))
+        for j in range(n):
+            th = math.tau * j / n
+            if not free(base + axis * h + (X * math.cos(th) + Y * math.sin(th)) * r, L * 0.06, stem, keep):
+                return False
+    return True
+
+
+def _flower(b, tree, radii, a, i, P, scale, push, rng, w, dist, free):
+    """Add one flower near node i (on the internode a -> i). Returns False (adding nothing)
+    when no position was found where no stem passes through the flower."""
     t = tree.dir[i]
     nb = tree.normal[i]
     s = t.cross(nb)
     s = s.normalized() if s.length_squared > 1e-12 else nb.orthogonal().normalized()
     L = P.flower_size * scale * rng.uniform(0.8, 1.2)  # length of the corolla
     if L <= 0.0:
-        return
+        return False
+    opening = max(0.05, min(1.0, P.flower_open * rng.uniform(0.85, 1.1)))
+
+    # Random position on the internode and random direction (only kept from facing into the body).
+    # A stem must not pass through the petals: of a few random tries keep the one that needs the least
+    # lift (a longer stalk out of the tangle) for no stem to touch it or its stalk; no flower here if none fits.
+    best = None
+    for _try in range(6):
+        f = rng.random()
+        stem = tree.pos[a].lerp(tree.pos[i], f)
+        r_stem = radii[a] + (radii[i] - radii[a]) * f
+        axis = (nb * rng.uniform(0.1, 0.8) + colonize._rand_unit(rng) * rng.uniform(0.5, 1.1)
+                + t * rng.uniform(-0.3, 0.3))
+        out = axis.dot(nb)
+        if out < 0.1:
+            axis += nb * (0.1 - out)
+        if axis.length_squared < 1e-12:
+            axis = nb.copy()
+        axis.normalize()
+        side = 1.0 if rng.random() < 0.5 else -1.0
+        pl = L * rng.uniform(0.35, 0.9)
+        reach = (s * (side * rng.uniform(0.0, 0.8)) + nb + axis * rng.uniform(0.3, 1.0)).normalized()
+        for lift in LIFTS:
+            if best is not None and lift >= best[0]:
+                break
+            base = push(stem + reach * pl + nb * (lift * L) + axis * (L * 0.12))[0]
+            keep = pl * 0.5 + r_stem
+            foot = base - axis * (L * 0.12)
+            stalk = all(free(stem.lerp(foot, q), L * 0.04, stem, keep) for q in (0.55, 0.7, 0.85, 1.0))
+            if stalk and _clear(base, axis, L, opening, stem, keep, free):
+                best = (lift, stem, r_stem, axis, pl + lift * L, base)
+                break
+        if best is not None and best[0] == 0.0:
+            break
+    if best is None:
+        return False
+    _lift, stem, r_stem, axis, pl, base = best
+
     petal = Vector(P.flower_color) * rng.uniform(0.95, 1.03)
     center = Vector(P.flower_center_color)
     green = Vector(P.leaf_color)
 
-    # pedicel: a short green stalk out from the stem, the flower facing away from the body.
-    # It leaves the stem sideways and bends so that it runs straight into the flower base.
-    side = 1.0 if rng.random() < 0.5 else -1.0
-    axis = (nb * 0.9 + s * side * 0.35 + t * 0.2 + UP * 0.25 + colonize._rand_unit(rng) * 0.3).normalized()
-    pl = L * rng.uniform(0.45, 0.75)
-    base, _ = push(stem + (s * side * 0.3 + nb + axis).normalized() * pl + axis * (L * 0.12))
-    rr = max(radii[i] * 0.6, L * 0.035)
+    # pedicel: a short green stalk out from the stem that bends to run straight into the flower base
+    rr = max(r_stem * 0.6, L * 0.035)
     foot = base - axis * (L * 0.12)  # bottom of the receptacle
     p1 = push(stem + nb * (pl * 0.3))[0]
     p2 = push(foot - axis * (pl * 0.3))[0]
@@ -86,8 +167,6 @@ def _flower(b, tree, radii, i, P, scale, push, rng, w, dist):
     X = axis.orthogonal().normalized()
     Y = axis.cross(X).normalized()
     twist = rng.uniform(0.0, math.tau)
-    opening = max(0.05, min(1.0, P.flower_open * rng.uniform(0.85, 1.1)))
-    DEPTH = 0.5  # height of the corolla / L: a short tube opening into a shallow bowl
 
     def ring_at(h, r, th):
         d = X * math.cos(th + twist) + Y * math.sin(th + twist)
@@ -96,8 +175,8 @@ def _flower(b, tree, radii, i, P, scale, push, rng, w, dist):
     def place(u, th, lift=0.0):
         """u: 0 at the base of the tube -> 1 at the rim; th: angle around the axis."""
         # profile: short narrow tube widening into a shallow bowl; the lobes flare out (more when open)
-        r = 0.09 + 0.33 * u ** 1.1 + opening * 0.55 * max(0.0, u - 0.55) ** 1.2
-        h = DEPTH * u - opening * 0.15 * max(0.0, u - 0.7) ** 1.5  # the flared lobes bend outward
+        r = _radius(u, opening)
+        h = _height(u, opening)
         rib = 0.04 * max(0.0, math.cos(5.0 * th)) ** 3 * u  # a ridge up the middle of each petal
         return ring_at(h + lift, r + rib, th)
 
@@ -142,7 +221,7 @@ def _flower(b, tree, radii, i, P, scale, push, rng, w, dist):
 
     # receptacle: a small green funnel widening smoothly from the end of the pedicel to the base of the tube
     # (closes the bottom; its rim overlaps the corolla so there is no seam)
-    rec_prof = [(-0.12, rr / L), (-0.08, 0.05), (-0.04, 0.075), (0.0, 0.098), (0.04, 0.116)]
+    rec_prof = [(-0.12, rr / L), (-0.08, 0.05), (-0.04, 0.075), (0.0, 0.098), (0.03, 0.125)]
     rec = []
     for h, r in rec_prof:
         ring = []
@@ -182,10 +261,11 @@ def _flower(b, tree, radii, i, P, scale, push, rng, w, dist):
 
     # stamen / style column in the middle, with a swollen head
     c0 = base + axis * (L * 0.03)
-    c1 = base + axis * (L * 0.24)
-    c2 = base + axis * (L * 0.33)
+    c1 = base + axis * (L * 0.17)
+    c2 = base + axis * (L * 0.25)
     n2 = len(b.verts)
     tube(b, [push(c0)[0], push(c1)[0], push(c2)[0]], [X, X, X], [L * 0.075, L * 0.05, L * 0.09],
          [w] * 3, [dist] * 3, [0.0] * 3, 8)
     for v in range(n2, len(b.verts)):
         b.col_of[v] = _rgba(center)
+    return True
