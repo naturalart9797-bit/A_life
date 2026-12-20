@@ -7,7 +7,7 @@ import traceback
 import bpy
 from mathutils import Vector
 
-from . import binding, colonize, leaves, points, tangle
+from . import binding, colonize, flowers, leaves, points, tangle
 from .mesh import MeshBuilder, assign_vertex_groups, blob, build_mesh, cap, tube
 from .sampler import BodySampler
 
@@ -38,6 +38,7 @@ def target_scale(target, P):
 
 
 LEAVES_PROP = "vine_grow_leaves"
+FLOWERS_PROP = "vine_grow_flowers"
 
 
 def leaves_objects(target):
@@ -45,7 +46,7 @@ def leaves_objects(target):
 
 
 def vine_objects(target):
-    return [o for o in network_objects(target) if not o.get(LEAVES_PROP)]
+    return [o for o in network_objects(target) if not o.get(LEAVES_PROP) and not o.get(FLOWERS_PROP)]
 
 
 def sync_leaf_visibility(target, show):
@@ -219,8 +220,39 @@ def generate(report, context, target):
                     gm = lobj.modifiers.new("成長", "NODES")
                     gm.node_group = growth.node_group
                 sync_leaf_visibility(target, P.show_leaves)
-    stats = "つる: 節 %d / 枝 %d 本 / 葉 %d 枚 / 頂点 %d (%.1f秒)" % (
-        len(tree.pos), len(colonize.chains(tree)), n_leaves, len(b.verts), time.time() - t0)
+
+        # ---- flowers (pumpkin-like; their own object and material) ----
+        n_flowers = 0
+        if any(p.flower_density > 0.0 for p in params):
+            fb = MeshBuilder()
+            fb.rand_of = vine_rand
+            n_flowers = flowers.build(fb, tree, radii, owner, params, scale, push, random.Random(P.seed + 11),
+                                      node_weights, lambda i: min(1.0, plen[i] / maxlen))
+            if n_flowers:
+                fname = target.name + "_Flowers"
+                fme = build_mesh(fb, fname, sampler.to_local, "flower_color", attrs=("vine_dist", "vine_rand"))
+                fobj = bpy.data.objects.new(fname, fme)
+                fobj[SOURCE_PROP] = target.name
+                fobj[FLOWERS_PROP] = 1
+                colls[0].objects.link(fobj)
+                binding.attach(fobj, target)
+                try:
+                    fobj.data.materials.append(flower_material(target, P))
+                except Exception as exc:  # noqa: BLE001
+                    traceback.print_exc()
+                    report({"WARNING"}, "花のマテリアルの設定に失敗しました: %s" % exc)
+                assign_vertex_groups(fobj, fb, bone_names if mode == "ARMATURE" else set())
+                fobj.hide_select = True
+                if mode == "ARMATURE":
+                    binding.add_armature(fobj, target)
+                elif mode == "SURFACE":
+                    context.view_layer.update()
+                    binding.add_surface_deform(context, fobj, target)
+                if growth is not None:  # same growth group: flowers come out with the vines
+                    gm = fobj.modifiers.new("成長", "NODES")
+                    gm.node_group = growth.node_group
+    stats = "つる: 節 %d / 枝 %d 本 / 葉 %d 枚 / 花 %d 輪 / 頂点 %d (%.1f秒)" % (
+        len(tree.pos), len(colonize.chains(tree)), n_leaves, n_flowers, len(b.verts), time.time() - t0)
     return obj, stats
 
 
@@ -437,6 +469,53 @@ def leaf_material(target, P):
     out = N.new("ShaderNodeOutputMaterial")
     L.new(mix.outputs[0], out.inputs["Surface"])
     mat.diffuse_color = (*P.leaf_color, 1.0)
+    try:
+        mat.use_backface_culling = False
+    except AttributeError:
+        pass
+    return mat
+
+
+def flower_material(target, P):
+    """Thin, slightly translucent petals with a soft sheen; colour from the vertex colours."""
+    name = "VineGrow_Flower_" + target.name
+    mat = bpy.data.materials.get(name) or bpy.data.materials.new(name)
+    try:
+        mat.use_nodes = True
+    except (AttributeError, TypeError):
+        pass
+    nt = mat.node_tree
+    if nt is None:
+        return mat
+    nt.nodes.clear()
+    N, L = nt.nodes, nt.links
+    col = N.new("ShaderNodeAttribute")
+    col.attribute_name = "flower_color"
+    tex = N.new("ShaderNodeTexCoord")
+    noise = N.new("ShaderNodeTexNoise")
+    noise.inputs["Scale"].default_value = 400.0
+    L.new(tex.outputs["Object"], noise.inputs["Vector"])
+    bump = N.new("ShaderNodeBump")
+    bump.inputs["Strength"].default_value = 0.05
+    L.new(noise.outputs["Fac"], bump.inputs["Height"])
+    bsdf = N.new("ShaderNodeBsdfPrincipled")
+    bsdf.inputs["Roughness"].default_value = 0.45
+    for key in ("Sheen Weight", "Sheen"):
+        if key in bsdf.inputs:
+            bsdf.inputs[key].default_value = 0.3
+            break
+    L.new(col.outputs["Color"], bsdf.inputs["Base Color"])
+    L.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+    trans = N.new("ShaderNodeBsdfTranslucent")
+    L.new(col.outputs["Color"], trans.inputs["Color"])
+    L.new(bump.outputs["Normal"], trans.inputs["Normal"])
+    mix = N.new("ShaderNodeMixShader")
+    mix.inputs[0].default_value = 0.3  # petals are thin and let some light through
+    L.new(bsdf.outputs[0], mix.inputs[1])
+    L.new(trans.outputs[0], mix.inputs[2])
+    out = N.new("ShaderNodeOutputMaterial")
+    L.new(mix.outputs[0], out.inputs["Surface"])
+    mat.diffuse_color = (*P.flower_color, 1.0)
     try:
         mat.use_backface_culling = False
     except AttributeError:

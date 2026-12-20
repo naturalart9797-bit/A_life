@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Vine Grow (つる植物ジェネレータ)",
     "author": "A_life",
-    "version": (1, 17, 3),
+    "version": (1, 18, 0),
     "blender": (3, 6, 0),
     "location": "3Dビューポート > サイドバー(N) > Vine Grow",
     "description": "体に打った点に密度をペイントして、体に絡みつき少し空間にも広がる、つる植物（茎・葉）を生成する。アニメーションに追従",
@@ -10,10 +10,10 @@ bl_info = {
 
 if "bpy" in locals():
     import importlib
-    for _m in (sampler, surface, colonize, tangle, leaves, points, paint, mesh, binding, pipeline, properties, operators, ui):  # noqa: F821
+    for _m in (sampler, surface, colonize, tangle, leaves, flowers, points, paint, mesh, binding, pipeline, properties, operators, ui):  # noqa: F821
         importlib.reload(_m)
 else:
-    from . import sampler, surface, colonize, tangle, leaves, points, paint, mesh, binding, pipeline, properties, operators, ui
+    from . import sampler, surface, colonize, tangle, leaves, flowers, points, paint, mesh, binding, pipeline, properties, operators, ui
 
 import bpy
 

@@ -47,6 +47,7 @@ class VINEGROW_PT_main(_Base, bpy.types.Panel):
         c = box.column(align=True)
         c.prop(P, "density")
         c.prop(P, "leaf_density")
+        c.prop(P, "flower_density")
         row = layout.row()
         row.scale_y = 1.5
         row.operator("vine_grow.generate", icon="PLAY")
@@ -139,6 +140,16 @@ class VINEGROW_PT_leaves(_Base, _Targeted, bpy.types.Panel):
         layout.label(text="形・付き方を変えたら「つるを生成」し直す", icon="INFO")
 
 
+class VINEGROW_PT_flowers(_Base, _Targeted, bpy.types.Panel):
+    bl_label = "花"
+
+    def draw(self, context):
+        P = context.scene.vine_grow
+        _cols(self.layout, P, ("flower_density", "flower_size", "flower_open"),
+              ("flower_color", "flower_center_color"))
+        self.layout.label(text="変えたら「つるを生成」し直す", icon="INFO")
+
+
 class VINEGROW_PT_settings(_Base, _Targeted, bpy.types.Panel):
     bl_label = "追従・設定"
     bl_options = {"DEFAULT_CLOSED"}
@@ -150,4 +161,4 @@ class VINEGROW_PT_settings(_Base, _Targeted, bpy.types.Panel):
 
 
 classes = (VINEGROW_PT_main, VINEGROW_PT_points, VINEGROW_PT_network, VINEGROW_PT_look, VINEGROW_PT_leaves,
-           VINEGROW_PT_settings)
+           VINEGROW_PT_flowers, VINEGROW_PT_settings)
