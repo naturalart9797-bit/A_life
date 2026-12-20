@@ -19,6 +19,9 @@ from .mesh import tube
 
 N_AROUND = 40  # segments around the corolla (8 per petal)
 N_ALONG = 8  # rings from the base of the tube to the rim
+N_STALK = 12  # segments along the curved pedicel
+N_REC = 8  # rings of the receptacle
+REC_LEN = 0.28  # length of the receptacle below the corolla / L
 UP = Vector((0.0, 0.0, 1.0))
 
 
@@ -84,6 +87,11 @@ def _height(u, opening):
     return DEPTH * u - opening * 0.15 * max(0.0, u - 0.7) ** 1.5
 
 
+def _bezier(p0, p1, p2, p3, q):
+    m = 1.0 - q
+    return p0 * (m ** 3) + p1 * (3 * m * m * q) + p2 * (3 * m * q * q) + p3 * (q ** 3)
+
+
 def _clear(base, axis, L, opening, stem, keep, free):
     """True if no stem passes through the corolla (sampled on its surface) or the receptacle."""
     X = axis.orthogonal().normalized()
@@ -135,10 +143,11 @@ def _flower(b, tree, radii, a, i, P, scale, push, rng, w, dist, free):
         for lift in LIFTS:
             if best is not None and lift >= best[0]:
                 break
-            base = push(stem + reach * pl + nb * (lift * L) + axis * (L * 0.12))[0]
+            base = push(stem + reach * pl + nb * (lift * L) + axis * (L * REC_LEN))[0]
             keep = pl * 0.5 + r_stem
-            foot = base - axis * (L * 0.12)
-            stalk = all(free(stem.lerp(foot, q), L * 0.04, stem, keep) for q in (0.55, 0.7, 0.85, 1.0))
+            foot = base - axis * (L * REC_LEN)
+            stalk = all(free(_bezier(stem, stem + nb * (pl * 0.45), foot - axis * (pl * 0.45), foot, q),
+                             L * 0.04, stem, keep) for q in (0.55, 0.7, 0.85, 1.0))
             if stalk and _clear(base, axis, L, opening, stem, keep, free):
                 best = (lift, stem, r_stem, axis, pl + lift * L, base)
                 break
@@ -151,17 +160,6 @@ def _flower(b, tree, radii, a, i, P, scale, push, rng, w, dist, free):
     petal = Vector(P.flower_color) * rng.uniform(0.95, 1.03)
     center = Vector(P.flower_center_color)
     green = Vector(P.leaf_color)
-
-    # pedicel: a short green stalk out from the stem that bends to run straight into the flower base
-    rr = max(r_stem * 0.6, L * 0.035)
-    foot = base - axis * (L * 0.12)  # bottom of the receptacle
-    p1 = push(stem + nb * (pl * 0.3))[0]
-    p2 = push(foot - axis * (pl * 0.3))[0]
-    n0 = len(b.verts)
-    tube(b, [stem, p1, p2, push(foot)[0]], [nb] * 4, [rr, rr * 0.95, rr * 0.9, rr * 0.9],
-         [w] * 4, [dist] * 4, [0.0] * 4, 5)
-    for v in range(n0, len(b.verts)):
-        b.col_of[v] = _rgba(green)
 
     # local frame of the flower
     X = axis.orthogonal().normalized()
@@ -219,40 +217,61 @@ def _flower(b, tree, radii, a, i, P, scale, push, rng, w, dist, free):
     for j in range(N_AROUND):
         b.faces.append((floor, rings[0][j], rings[0][(j + 1) % N_AROUND]))
 
-    # receptacle: a small green funnel widening smoothly from the end of the pedicel to the base of the tube
-    # (closes the bottom; its rim overlaps the corolla so there is no seam)
-    rec_prof = [(-0.12, rr / L), (-0.08, 0.05), (-0.04, 0.075), (0.0, 0.098), (0.03, 0.125)]
-    rec = []
-    for h, r in rec_prof:
-        ring = []
-        for j in range(N_AROUND // 2):
-            v = b.vert(ring_at(h, r, math.tau * j / (N_AROUND // 2)), w, dist, 1.0)
-            b.col_of[v] = _rgba(green)
-            ring.append(v)
-        rec.append(ring)
-    n = N_AROUND // 2
-    for r0, r1 in zip(rec[:-1], rec[1:]):
-        for j in range(n):
-            b.faces.append((r0[j], r0[(j + 1) % n], r1[(j + 1) % n], r1[j]))
-    bottom = b.vert(push(foot)[0], w, dist, 1.0)
-    b.col_of[bottom] = _rgba(green)
-    for j in range(n):
-        b.faces.append((bottom, rec[0][(j + 1) % n], rec[0][j]))
+    # pedicel + receptacle as one continuous tube: the stalk leaves the stem and bends along a smooth
+    # curve into the flower axis, then widens smoothly into the green receptacle under the corolla
+    # (its rim slightly outside the base of the corolla, so the two join without a seam)
+    rr = max(r_stem * 0.6, L * 0.035)
+    foot = base - axis * (L * REC_LEN)  # where the stalk turns into the receptacle
+    c1 = stem + nb * (pl * 0.45)
+    c2 = foot - axis * (pl * 0.45)
+    pts, rads = [], []
+    for k in range(N_STALK + 1):
+        q = k / N_STALK
+        pts.append(push(_bezier(stem, c1, c2, foot, q))[0])
+        rads.append(rr * (1.0 + 0.15 * q ** 2))
+    r0 = rads[-1] / L
+    top = 0.1  # u of the corolla where the receptacle ends
+    h_top = _height(top, opening)
+    r_top = _radius(top, opening) + 0.01
+    for k in range(1, N_REC + 1):
+        q = k / N_REC
+        h = -REC_LEN + (h_top + REC_LEN) * q
+        pts.append(push(base + axis * (h * L))[0])
+        rads.append((r0 + (r_top - r0) * q ** 2.2) * L)  # starts as the stalk, flares into the corolla
+    n0 = len(b.verts)
+    # cross-section reference carried along the curve (no sudden twist where the stalk turns into the axis)
+    refs = []
+    ref = nb.orthogonal()
+    for k in range(len(pts)):
+        tg = pts[min(k + 1, len(pts) - 1)] - pts[max(k - 1, 0)]
+        tg = tg.normalized() if tg.length_squared > 1e-16 else axis
+        r_ = ref - tg * ref.dot(tg)
+        ref = r_.normalized() if r_.length_squared > 1e-12 else tg.orthogonal().normalized()
+        refs.append(ref.copy())
+    tube(b, pts, refs, rads, [w] * len(pts), [dist] * len(pts), [0.0] * len(pts), 16)
+    for v in range(n0, len(b.verts)):
+        b.col_of[v] = _rgba(green)
 
-    # calyx: five narrow pointed green sepals from the rim of the receptacle, spreading under the corolla
+    # calyx: five narrow pointed sepals growing out of the rim of the receptacle; they lie close along
+    # the outside of the corolla base, only their tips lift a little away from it
     for k in range(5):
-        th = math.tau * (k + 0.5) / 5
-        d = X * math.cos(th + twist) + Y * math.sin(th + twist)
+        th = math.tau * (k + 0.5) / 5 + twist
+        d = X * math.cos(th) + Y * math.sin(th)
         e = axis.cross(d).normalized()
-        half = L * 0.022
-        pts = [(0.03, 0.11), (0.05, 0.16), (0.07, 0.21), (0.08, 0.25)]
-        wid = [1.0, 0.8, 0.45, 0.0]
+        root = _radius(top, opening) * 0.9
+        half = math.pi * root / 5 * L * 0.7  # wide at the root, so the five merge into the rim
         vs = []
-        for (h, r), wd in zip(pts, wid):
+        steps = 8
+        for m in range(steps + 1):
+            q = m / steps
+            u = top * 0.6 + 0.3 * q
+            r = _radius(u, opening) + 0.012 + 0.05 * q ** 2.5
+            h = _height(u, opening) - 0.01 - 0.02 * q ** 2.5
             c = push(base + axis * (h * L) + d * (r * L))[0]
+            wd = half * (1.0 - q) ** 1.3
             pair = []
             for sgn in (-1.0, 1.0):
-                v = b.vert(c + e * (sgn * half * wd), w, dist, 1.0)
+                v = b.vert(c + e * (sgn * wd), w, dist, 1.0)
                 b.col_of[v] = _rgba(green)
                 pair.append(v)
             vs.append(pair)
