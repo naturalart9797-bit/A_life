@@ -100,7 +100,7 @@ def _clear(base, axis, L, opening, stem, keep, free):
     if not free(base, L * 0.12, stem, keep):
         return False
     for u in (0.15, 0.35, 0.55, 0.75, 0.9, 1.0):
-        r = _radius(u, opening) * L * 1.2  # room for the irregular petals (longer / more open / oval)
+        r = _radius(u, opening) * L * 1.35  # room for the irregular petals (longer / more open / oval)
         h = _height(u, opening) * L
         n = max(6, int(math.tau * r / (L * 0.1)))
         for j in range(n):
@@ -183,11 +183,11 @@ def _make(b, P, rng, push, w, dist, stem, nb, axis, base, L, pl, r_stem, opening
 
     if irregular is not None:
         ir = irregular
-        petals = [{"len": ir.uniform(0.6, 1.25), "shift": ir.uniform(-0.22, 0.22), "flare": ir.uniform(0.5, 1.5),
-                   "curl": ir.uniform(0.0, 2.2), "lift": ir.uniform(-0.04, 0.06)} for _ in range(5)]
-        oval, oval_ph = ir.uniform(0.03, 0.14), ir.uniform(0.0, math.tau)
-        lop, lop_ph = ir.uniform(0.02, 0.1), ir.uniform(0.0, math.tau)
-        wav, wav_n, wav_ph = ir.uniform(0.01, 0.03), ir.randint(9, 16), ir.uniform(0.0, math.tau)
+        petals = [{"len": ir.uniform(0.4, 1.4), "shift": ir.uniform(-0.36, 0.36), "flare": ir.uniform(0.3, 1.8),
+                   "curl": ir.uniform(0.0, 3.5), "lift": ir.uniform(-0.08, 0.11)} for _ in range(5)]
+        oval, oval_ph = ir.uniform(0.06, 0.22), ir.uniform(0.0, math.tau)
+        lop, lop_ph = ir.uniform(0.04, 0.16), ir.uniform(0.0, math.tau)
+        wav, wav_n, wav_ph = ir.uniform(0.02, 0.05), ir.randint(4, 8), ir.uniform(0.0, math.tau)
 
         def pv(th, key):
             """Petal value at angle th: blends smoothly between the neighbouring petals."""
@@ -212,8 +212,8 @@ def _make(b, P, rng, push, w, dist, stem, nb, axis, base, L, pl, r_stem, opening
         at = th if at is None else at
         # profile: short narrow tube widening into a shallow bowl; the lobes flare out (more when open)
         op = opening * pv(th, "flare") if irregular is not None else opening
-        r = _radius(u, min(1.0, op))
-        h = _height(u, min(1.0, op))
+        r = _radius(u, min(1.4, op))
+        h = _height(u, min(1.4, op))
         rib = 0.04 * max(0.0, math.cos(5.0 * th)) ** 3 * u  # a ridge up the middle of each petal
         if irregular is not None:
             outer = max(0.0, u - 0.6) / 0.4
