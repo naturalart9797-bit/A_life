@@ -22,7 +22,7 @@ from .mesh import MeshBuilder, build_mesh, tube
 
 FLOAT_PROP = "vine_grow_float"  # on the floating objects: name of the water object
 KIND_PROP = "vine_grow_float_kind"
-N_VARIANTS = {"FLOWERS": 6, "LEAVES": 8}
+N_VARIANTS = {"FLOWERS": 12, "LEAVES": 8}  # each flower variant has its own irregular shape
 UP = Vector((0.0, 0.0, 1.0))
 
 
@@ -54,10 +54,12 @@ def _flower_mesh(name, P, scale, rng):
     b = MeshBuilder()
     L = P.flower_size * scale * rng.uniform(0.8, 1.2)
     opening = max(0.05, min(1.0, P.flower_open * rng.uniform(0.85, 1.1)))
-    base = Vector((0.0, 0.0, 0.0))  # the corolla opens at the water line; receptacle and sepals below
-    pl = L * 0.25  # only a short piece of the stalk is left
+    # petals only (no stalk, receptacle or sepals); the floor of the dish sits just above the water line
+    base = Vector((0.0, 0.0, -flowers._height(0.12, opening) * L + 0.02 * L))
+    pl = L * 0.25  # (not built)
     stem = base - UP * (L * (flowers.REC_LEN + 0.25))
-    flowers._make(b, P, rng, _identity_push, {}, 0.0, stem, UP.copy(), UP.copy(), base, L, pl, L * 0.05, opening)
+    flowers._make(b, P, rng, _identity_push, {}, 0.0, stem, UP.copy(), UP.copy(), base, L, pl, L * 0.05, opening,
+                  petals_only=True, irregular=rng)
     return build_mesh(b, name, lambda p: p, "flower_color", attrs=()), L
 
 
@@ -455,7 +457,7 @@ def create(context, water, report):
                 ("vg_var", "INT", [rng.randrange(N_VARIANTS[kind]) for _ in range(n)]),
                 ("vg_yaw", "FLOAT", [rng.uniform(0.0, math.tau) for _ in range(n)]),
                 ("vg_spin", "FLOAT", [rng.uniform(-1.0, 1.0) for _ in range(n)]),
-                ("vg_tilt", "FLOAT", [rng.uniform(0.0, 0.35 if kind == "FLOWERS" else 0.06) for _ in range(n)]),
+                ("vg_tilt", "FLOAT", [rng.uniform(0.0, 0.15 if kind == "FLOWERS" else 0.06) for _ in range(n)]),
                 ("vg_tdir", "FLOAT", [rng.uniform(0.0, math.tau) for _ in range(n)]),
                 ("vg_scale", "FLOAT", [rng.uniform(0.9, 1.1) for _ in range(n)])):
             a = me.attributes.new(name=attr, type=typ, domain="POINT")

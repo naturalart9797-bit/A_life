@@ -159,9 +159,12 @@ def _flower(b, tree, radii, a, i, P, scale, push, rng, w, dist, free):
     return _make(b, P, rng, push, w, dist, stem, nb, axis, base, L, pl, r_stem, opening)
 
 
-def _make(b, P, rng, push, w, dist, stem, nb, axis, base, L, pl, r_stem, opening):
+def _make(b, P, rng, push, w, dist, stem, nb, axis, base, L, pl, r_stem, opening, petals_only=False, irregular=None):
     """Build one flower: corolla with its base at `base` facing `axis`, receptacle, sepals, centre
-    column and the pedicel coming from `stem` (leaving it along `nb`). Returns True."""
+    column and the pedicel coming from `stem` (leaving it along `nb`). Returns True.
+    petals_only: only the corolla (no pedicel, receptacle, sepals or centre column).
+    irregular: a random.Random -> every petal a little different (length, spread, flare, tip), the
+    corolla slightly oval and lopsided, with a wavy rim; None -> the regular shape (used on the vines)."""
     petal = Vector(P.flower_color) * rng.uniform(0.95, 1.03)
     center = Vector(P.flower_center_color)
     green = Vector(P.leaf_color)
@@ -175,13 +178,47 @@ def _make(b, P, rng, push, w, dist, stem, nb, axis, base, L, pl, r_stem, opening
         d = X * math.cos(th + twist) + Y * math.sin(th + twist)
         return push(base + axis * (h * L) + d * (r * L))[0]
 
-    def place(u, th, lift=0.0):
-        """u: 0 at the base of the tube -> 1 at the rim; th: angle around the axis."""
+    if irregular is not None:
+        ir = irregular
+        petals = [{"len": ir.uniform(0.6, 1.25), "shift": ir.uniform(-0.22, 0.22), "flare": ir.uniform(0.5, 1.5),
+                   "curl": ir.uniform(0.0, 2.2), "lift": ir.uniform(-0.04, 0.06)} for _ in range(5)]
+        oval, oval_ph = ir.uniform(0.03, 0.14), ir.uniform(0.0, math.tau)
+        lop, lop_ph = ir.uniform(0.02, 0.1), ir.uniform(0.0, math.tau)
+        wav, wav_n, wav_ph = ir.uniform(0.01, 0.03), ir.randint(9, 16), ir.uniform(0.0, math.tau)
+
+        def pv(th, key):
+            """Petal value at angle th: blends smoothly between the neighbouring petals."""
+            x = th * 5.0 / math.tau
+            k0 = math.floor(x)
+            f = x - k0
+            s_ = (1.0 - math.cos(math.pi * f)) * 0.5
+            return petals[k0 % 5][key] * (1.0 - s_) + petals[(k0 + 1) % 5][key] * s_
+
+        def warp(th):  # petals not evenly spaced
+            return th + pv(th, "shift") * (math.tau / 5.0) * 0.5
+    else:
+        def pv(th, key):
+            return 1.0 if key in ("len", "flare", "curl") else 0.0
+
+        def warp(th):
+            return th
+
+    def place(u, th, lift=0.0, at=None):
+        """u: 0 at the base of the tube -> 1 at the rim; th: angle around the axis (petal coordinates);
+        at: the angle where it is actually placed (petals unevenly spaced), default th."""
+        at = th if at is None else at
         # profile: short narrow tube widening into a shallow bowl; the lobes flare out (more when open)
-        r = _radius(u, opening)
-        h = _height(u, opening)
+        op = opening * pv(th, "flare") if irregular is not None else opening
+        r = _radius(u, min(1.0, op))
+        h = _height(u, min(1.0, op))
         rib = 0.04 * max(0.0, math.cos(5.0 * th)) ** 3 * u  # a ridge up the middle of each petal
-        return ring_at(h + lift, r + rib, th)
+        if irregular is not None:
+            outer = max(0.0, u - 0.6) / 0.4
+            r *= 1.0 + oval * math.cos(2.0 * (at - oval_ph))  # a little oval
+            h += lop * u * u * math.cos(at - lop_ph)  # one side higher
+            r += wav * math.sin(wav_n * at + wav_ph) * outer  # wavy rim
+            h += wav * 0.8 * math.cos(wav_n * at + wav_ph) * outer + pv(th, "lift") * outer
+        return ring_at(h + lift, r + rib, at)
 
     def lobe(th):
         """1 at the middle of a petal (pointed lobe tip), 0 in the V notch between two petals."""
@@ -198,16 +235,18 @@ def _make(b, P, rng, push, w, dist, stem, nb, axis, base, L, pl, r_stem, opening
         return pale.lerp(petal, min(1.0, (u - 0.1) / 0.3))
 
     # corolla: rings from the base up to a rim cut into five pointed lobes
+    # (petals only: starts above the narrow tube, so the flower is an open dish with a closed floor)
+    umin = 0.12 if petals_only else 0.0
     rings = []
     for k in range(N_ALONG + 1):
         f = k / N_ALONG
         ring = []
         for j in range(N_AROUND):
             th = math.tau * j / N_AROUND
-            umax = 0.74 + 0.26 * lobe(th)  # the notches between the lobes are lower
-            u = f * umax
-            tipcurl = -0.06 * opening * max(0.0, f - 0.8) / 0.2 * lobe(th)  # lobe tips curl back a little
-            v = b.vert(place(u, th, lift=tipcurl), w, dist, 1.0)
+            umax = 0.74 + 0.26 * lobe(th) * pv(th, "len")  # the notches between the lobes are lower
+            u = umin + f * (umax - umin)
+            tipcurl = -0.06 * opening * pv(th, "curl") * max(0.0, f - 0.8) / 0.2 * lobe(th)  # tips curl back
+            v = b.vert(place(u, th, lift=tipcurl, at=warp(th)), w, dist, 1.0)
             b.col_of[v] = _rgba(corolla_col(u))
             ring.append(v)
         rings.append(ring)
@@ -217,10 +256,13 @@ def _make(b, P, rng, push, w, dist, stem, nb, axis, base, L, pl, r_stem, opening
             b.faces.append((r0[j], r0[j2], r1[j2], r1[j]))
 
     # floor of the throat: closes the bottom of the corolla in its warm base colour
-    floor = b.vert(push(base + axis * (L * 0.01))[0], w, dist, 1.0)
+    floor = b.vert(push(base + axis * (L * (0.01 + _height(umin, opening))))[0], w, dist, 1.0)
     b.col_of[floor] = _rgba(pale.lerp(center, 0.5))
     for j in range(N_AROUND):
         b.faces.append((floor, rings[0][j], rings[0][(j + 1) % N_AROUND]))
+
+    if petals_only:
+        return True
 
     # pedicel + receptacle as one continuous tube: the stalk leaves the stem and bends along a smooth
     # curve into the flower axis, then widens smoothly into the green receptacle under the corolla
