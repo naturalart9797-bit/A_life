@@ -150,6 +150,29 @@ class VINEGROW_PT_flowers(_Base, _Targeted, bpy.types.Panel):
         self.layout.label(text="変えたら「つるを生成」し直す", icon="INFO")
 
 
+class VINEGROW_PT_float(_Base, bpy.types.Panel):
+    bl_label = "水に浮かべる"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
+        P = context.scene.vine_grow
+        L = self.layout
+        L.prop(P, "float_water")
+        L.prop(P, "float_kind")
+        col = L.column(align=True)
+        if P.float_kind in ("BOTH", "FLOWERS"):
+            col.prop(P, "float_flowers")
+        if P.float_kind in ("BOTH", "LEAVES"):
+            col.prop(P, "float_leaves")
+        L.prop(P, "float_size")
+        L.prop(P, "float_speed")
+        row = L.row(align=True)
+        row.operator("vine_grow.float", icon="MOD_FLUIDSIM")
+        row.operator("vine_grow.float_clear", text="", icon="TRASH")
+        L.label(text="形・色は「葉」「花」の設定を使う", icon="INFO")
+        L.label(text="最初のフレームから再生すると漂う")
+
+
 class VINEGROW_PT_settings(_Base, _Targeted, bpy.types.Panel):
     bl_label = "追従・設定"
     bl_options = {"DEFAULT_CLOSED"}
@@ -161,4 +184,4 @@ class VINEGROW_PT_settings(_Base, _Targeted, bpy.types.Panel):
 
 
 classes = (VINEGROW_PT_main, VINEGROW_PT_points, VINEGROW_PT_network, VINEGROW_PT_look, VINEGROW_PT_leaves,
-           VINEGROW_PT_flowers, VINEGROW_PT_settings)
+           VINEGROW_PT_flowers, VINEGROW_PT_float, VINEGROW_PT_settings)

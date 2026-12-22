@@ -6,6 +6,10 @@ def _is_target(_self, obj):
     return obj.type == "MESH" and not obj.get("vine_grow_source")
 
 
+def _is_water(_self, obj):
+    return obj.type == "MESH" and not obj.get("vine_grow_source") and not obj.get("vine_grow_float")
+
+
 def _growth_changed(self, context):
     from . import pipeline
     t = self.target
@@ -167,6 +171,22 @@ class VineGrowSettings(bpy.types.PropertyGroup):
 
     growth: FloatProperty(name="成長", default=1.0, min=0.0, max=1.0, subtype="FACTOR", update=_growth_changed,
                           description="0: なし → 1: 全体（つるは根元から伸びる）。アニメーションには下の「成長（キーフレーム用）」を使う")
+    # --- floating on water ----------------------------------------------
+    float_water: PointerProperty(name="水面", type=bpy.types.Object, poll=_is_water,
+                                 description="花や葉を浮かべる水のオブジェクト（平面・波立てた平面・流体シミュレーションの水など）")
+    float_kind: EnumProperty(
+        name="浮かべるもの",
+        items=[("BOTH", "花と葉", "花と葉の両方"),
+               ("FLOWERS", "花だけ", "花だけ"),
+               ("LEAVES", "葉だけ", "葉だけ")],
+        default="BOTH")
+    float_flowers: IntProperty(name="花の数", default=12, min=0, soft_max=500)
+    float_leaves: IntProperty(name="葉の数", default=24, min=0, soft_max=1000)
+    float_size: FloatProperty(name="大きさの倍率", default=1.0, min=0.01, soft_max=20.0,
+                              description="浮かべる花と葉の大きさ（「花の大きさ」「葉の大きさ」に掛ける倍率。つるの花と葉には影響しない）")
+    float_speed: FloatProperty(name="漂う速さ", default=0.01, min=0.0, soft_max=0.2, unit="VELOCITY",
+                               description="水面をゆっくり流れる速さ（1秒あたり）。大きさと同じくサイズ自動スケールがかかる")
+
     last_message: bpy.props.StringProperty(default="")
     last_ok: BoolProperty(default=True)
     bind_mode: EnumProperty(

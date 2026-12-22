@@ -1,6 +1,6 @@
 import bpy
 
-from . import binding, pipeline
+from . import binding, floating, pipeline
 
 
 def _target(op, context):
@@ -64,9 +64,39 @@ class VINEGROW_OT_toggle_rest(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class VINEGROW_OT_float(bpy.types.Operator):
+    bl_idname = "vine_grow.float"
+    bl_label = "水に浮かべる"
+    bl_description = "水面に花や葉を浮かべ、漂わせる（水面が揺れればそれに乗って動く）。もう一度押すと作り直す"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        water = context.scene.vine_grow.float_water
+        if water is None:
+            self.report({"ERROR"}, "水面のオブジェクトを設定してください")
+            return {"CANCELLED"}
+        return {"FINISHED"} if floating.create(context, water, self.report) else {"CANCELLED"}
+
+
+class VINEGROW_OT_float_clear(bpy.types.Operator):
+    bl_idname = "vine_grow.float_clear"
+    bl_label = "浮かべたものを削除"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        water = context.scene.vine_grow.float_water
+        if water is None:
+            self.report({"ERROR"}, "水面のオブジェクトを設定してください")
+            return {"CANCELLED"}
+        floating.remove(water.name)
+        return {"FINISHED"}
+
+
 classes = (
     VINEGROW_OT_set_target,
     VINEGROW_OT_generate,
     VINEGROW_OT_clear,
     VINEGROW_OT_toggle_rest,
+    VINEGROW_OT_float,
+    VINEGROW_OT_float_clear,
 )

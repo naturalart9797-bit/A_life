@@ -156,7 +156,12 @@ def _flower(b, tree, radii, a, i, P, scale, push, rng, w, dist, free):
     if best is None:
         return False
     _lift, stem, r_stem, axis, pl, base = best
+    return _make(b, P, rng, push, w, dist, stem, nb, axis, base, L, pl, r_stem, opening)
 
+
+def _make(b, P, rng, push, w, dist, stem, nb, axis, base, L, pl, r_stem, opening):
+    """Build one flower: corolla with its base at `base` facing `axis`, receptacle, sepals, centre
+    column and the pedicel coming from `stem` (leaving it along `nb`). Returns True."""
     petal = Vector(P.flower_color) * rng.uniform(0.95, 1.03)
     center = Vector(P.flower_center_color)
     green = Vector(P.leaf_color)
