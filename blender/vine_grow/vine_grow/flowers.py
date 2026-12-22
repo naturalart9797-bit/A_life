@@ -252,31 +252,42 @@ def _flower(b, tree, radii, a, i, P, scale, push, rng, w, dist, free):
     for v in range(n0, len(b.verts)):
         b.col_of[v] = _rgba(green)
 
-    # calyx: five narrow pointed sepals growing out of the rim of the receptacle; they lie close along
-    # the outside of the corolla base, only their tips lift a little away from it
+    # calyx: five pointed sepals. Their roots wrap the upper receptacle flush with its surface, side by side
+    # so that together they form one green cup; they then run up along the corolla base, narrowing into
+    # points, and only the very tips lift a little away from it. Each sepal is curved around the axis
+    # (several vertices across) so it follows the round surface instead of cutting a flat chord.
+    def rec_r(h):
+        q = (h + REC_LEN) / (h_top + REC_LEN)
+        return r0 + (r_top - r0) * max(0.0, q) ** 2.2
+
+    h_start = -REC_LEN * 0.45
+    steps, across = 12, 5
     for k in range(5):
-        th = math.tau * (k + 0.5) / 5 + twist
-        d = X * math.cos(th) + Y * math.sin(th)
-        e = axis.cross(d).normalized()
-        root = _radius(top, opening) * 0.9
-        half = math.pi * root / 5 * L * 0.7  # wide at the root, so the five merge into the rim
-        vs = []
-        steps = 8
+        th0 = math.tau * k / 5 + twist
+        rows = []
         for m in range(steps + 1):
             q = m / steps
-            u = top * 0.6 + 0.3 * q
-            r = _radius(u, opening) + 0.012 + 0.05 * q ** 2.5
-            h = _height(u, opening) - 0.01 - 0.02 * q ** 2.5
-            c = push(base + axis * (h * L) + d * (r * L))[0]
-            wd = half * (1.0 - q) ** 1.3
-            pair = []
-            for sgn in (-1.0, 1.0):
-                v = b.vert(c + e * (sgn * wd), w, dist, 1.0)
+            if q <= 0.4:  # on the receptacle
+                h = h_start + (h_top - h_start) * (q / 0.4)
+                r = rec_r(h) - 0.006 + 0.01 * min(1.0, q / 0.15)  # root edge sunk into the surface: no seam
+                ang = math.pi / 5 * 0.99
+            else:  # along the corolla base, narrowing to a point
+                t = (q - 0.4) / 0.6
+                u = top + (0.36 - top) * t
+                r = _radius(u, opening) + 0.006 + 0.03 * t ** 2.5
+                h = _height(u, opening) - 0.004 - 0.012 * t ** 2.5
+                ang = math.pi / 5 * 0.99 * (1.0 - t) ** 1.2
+            row = []
+            for c in range(across):
+                phi = th0 + ang * (2.0 * c / (across - 1) - 1.0)
+                d = X * math.cos(phi) + Y * math.sin(phi)
+                v = b.vert(push(base + axis * (h * L) + d * (r * L))[0], w, dist, 1.0)
                 b.col_of[v] = _rgba(green)
-                pair.append(v)
-            vs.append(pair)
-        for p0, p1 in zip(vs[:-1], vs[1:]):
-            b.faces.append((p0[0], p0[1], p1[1], p1[0]))
+                row.append(v)
+            rows.append(row)
+        for r0_, r1_ in zip(rows[:-1], rows[1:]):
+            for c in range(across - 1):
+                b.faces.append((r0_[c], r0_[c + 1], r1_[c + 1], r1_[c]))
 
     # stamen / style column in the middle, with a swollen head
     c0 = base + axis * (L * 0.03)
