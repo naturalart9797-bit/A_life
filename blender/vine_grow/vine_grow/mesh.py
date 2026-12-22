@@ -36,6 +36,14 @@ def _perp(t):
     return t.cross(a).normalized()
 
 
+def smooth_chain(pts, push):
+    """The stem line as it is drawn: two light smoothing passes (ends fixed), kept outside the body."""
+    for _ in range(2):
+        pts = [pts[0]] + [(pts[k - 1] + pts[k] * 2.0 + pts[k + 1]) * 0.25
+                          for k in range(1, len(pts) - 1)] + [pts[-1]]
+    return [push(p)[0] for p in pts]
+
+
 def refine(pts, normals, radii, weights, dists, thicks, max_turn=0.26, max_sub=3):
     """Smooth the polyline where it bends: segments next to a sharp turn are split along a Catmull-Rom
     curve (more pieces the sharper the turn, up to max_sub), so the tube bends round instead of kinking.

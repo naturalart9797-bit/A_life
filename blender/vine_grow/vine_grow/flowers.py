@@ -16,7 +16,7 @@ from mathutils import Vector
 from mathutils.kdtree import KDTree
 
 from . import colonize
-from .mesh import tube
+from .mesh import cap, smooth_chain, tube
 
 N_AROUND = 40  # segments around the corolla (8 per petal)
 N_ALONG = 8  # rings from the base of the tube to the rim
@@ -48,7 +48,9 @@ def build(b, tree, radii, owner, params, scale, push, rng, node_weights, node_di
     acc = 0.0
     nxt = None
     for seq in colonize.chains(tree):
-        for a, i in zip(seq[:-1], seq[1:]):
+        # the stem as it is drawn (smoothed like the vine tubes), so the stalk starts right inside it
+        shown = smooth_chain([tree.pos[k].copy() for k in seq], push)
+        for m, (a, i) in enumerate(zip(seq[:-1], seq[1:])):
             if tree.kind[i] == 2:
                 break  # not on tendrils
             P = params[owner[i]]
@@ -62,7 +64,8 @@ def build(b, tree, radii, owner, params, scale, push, rng, node_weights, node_di
                 continue
             rand_of = getattr(b, "rand_of", None)
             b.cur_rand = rand_of(i) if rand_of else 0.0
-            if _flower(b, tree, radii, a, i, P, scale, push, rng, node_weights(i), node_dist(i), free):
+            if _flower(b, tree, radii, a, i, P, scale, push, rng, node_weights(i), node_dist(i), free,
+                       shown[m], shown[m + 1]):
                 count += 1
                 nxt = acc + spacing * rng.uniform(0.3, 1.7)  # irregular spacing
             else:
@@ -74,7 +77,7 @@ def _rgba(c):
     return (min(c.x, 1.0), min(c.y, 1.0), min(c.z, 1.0), 1.0)
 
 
-LIFTS = (0.0, 0.25, 0.5, 0.75, 1.0, 1.5)  # extra stalk length / L tried where the vines are dense
+LIFTS = (0.0, 0.15, 0.3, 0.5)  # extra stalk length / L tried where the vines are dense
 DEPTH = 0.32  # height of the corolla / L: a very short tube opening into a shallow dish
 
 
@@ -110,7 +113,7 @@ def _clear(base, axis, L, opening, stem, keep, free):
     return True
 
 
-def _flower(b, tree, radii, a, i, P, scale, push, rng, w, dist, free):
+def _flower(b, tree, radii, a, i, P, scale, push, rng, w, dist, free, pa=None, pi=None):
     """Add one flower near node i (on the internode a -> i). Returns False (adding nothing)
     when no position was found where no stem passes through the flower."""
     t = tree.dir[i]
@@ -128,7 +131,7 @@ def _flower(b, tree, radii, a, i, P, scale, push, rng, w, dist, free):
     best = None
     for _try in range(6):
         f = rng.random()
-        stem = tree.pos[a].lerp(tree.pos[i], f)
+        stem = (pa if pa is not None else tree.pos[a]).lerp(pi if pi is not None else tree.pos[i], f)
         r_stem = radii[a] + (radii[i] - radii[a]) * f
         axis = (nb * rng.uniform(0.1, 0.8) + colonize._rand_unit(rng) * rng.uniform(0.5, 1.1)
                 + t * rng.uniform(-0.3, 0.3))
@@ -139,7 +142,7 @@ def _flower(b, tree, radii, a, i, P, scale, push, rng, w, dist, free):
             axis = nb.copy()
         axis.normalize()
         side = 1.0 if rng.random() < 0.5 else -1.0
-        pl = L * rng.uniform(0.35, 0.9)
+        pl = L * rng.uniform(0.12, 0.3)  # a short stalk
         reach = (s * (side * rng.uniform(0.0, 0.8)) + nb + axis * rng.uniform(0.3, 1.0)).normalized()
         for lift in LIFTS:
             if best is not None and lift >= best[0]:
@@ -158,11 +161,14 @@ def _flower(b, tree, radii, a, i, P, scale, push, rng, w, dist, free):
         return False
     _lift, stem, r_stem, axis, pl, base = best
     # every flower a little irregular, like the floating ones (own random stream for the shape)
+    th = min(1.0, r_stem / max(P.fine_r_max * scale, 1e-9))
+    stalk_col = Vector(P.color_thin).lerp(Vector(P.color_thick), th)  # same colour as the vine there
     return _make(b, P, rng, push, w, dist, stem, nb, axis, base, L, pl, r_stem, opening,
-                 irregular=random.Random(rng.random()))
+                 irregular=random.Random(rng.random()), stalk_col=stalk_col)
 
 
-def _make(b, P, rng, push, w, dist, stem, nb, axis, base, L, pl, r_stem, opening, petals_only=False, irregular=None):
+def _make(b, P, rng, push, w, dist, stem, nb, axis, base, L, pl, r_stem, opening, petals_only=False, irregular=None,
+          stalk_col=None):
     """Build one flower: corolla with its base at `base` facing `axis`, receptacle, sepals, centre
     column and the pedicel coming from `stem` (leaving it along `nb`). Returns True.
     petals_only: only the corolla and the yellow centre column (no pedicel, receptacle or sepals).
@@ -272,7 +278,7 @@ def _make(b, P, rng, push, w, dist, stem, nb, axis, base, L, pl, r_stem, opening
     # pedicel + receptacle as one continuous tube: the stalk leaves the stem and bends along a smooth
     # curve into the flower axis, then widens smoothly into the green receptacle under the corolla
     # (its rim slightly outside the base of the corolla, so the two join without a seam)
-    rr = max(r_stem * 0.6, L * 0.035)
+    rr = max(r_stem * 0.75, L * 0.02)  # never thicker than the stem it grows from
     foot = base - axis * (L * REC_LEN)  # where the stalk turns into the receptacle
     c1 = stem + nb * (pl * 0.45)
     c2 = foot - axis * (pl * 0.45)
@@ -301,8 +307,13 @@ def _make(b, P, rng, push, w, dist, stem, nb, axis, base, L, pl, r_stem, opening
         ref = r_.normalized() if r_.length_squared > 1e-12 else tg.orthogonal().normalized()
         refs.append(ref.copy())
     tube(b, pts, refs, rads, [w] * len(pts), [dist] * len(pts), [0.0] * len(pts), 16)
-    for v in range(n0, len(b.verts)):
-        b.col_of[v] = _rgba(green)
+    # the stalk has the colour of the vine; it turns green just before the receptacle
+    sc_ = stalk_col if stalk_col is not None else green
+    for k in range(len(pts)):
+        q = max(0.0, min(1.0, (k - (N_STALK - 3)) / 4.0))
+        c = _rgba(sc_.lerp(green, q * q * (3.0 - 2.0 * q)))
+        for v in range(n0 + k * 16, n0 + (k + 1) * 16):
+            b.col_of[v] = c
 
     # calyx: five pointed sepals. Their roots wrap the upper receptacle flush with its surface, side by side
     # so that together they form one green cup; they then run up along the corolla base, narrowing into
@@ -346,12 +357,14 @@ def _make(b, P, rng, push, w, dist, stem, nb, axis, base, L, pl, r_stem, opening
 
 
 def _column(b, push, base, axis, X, L, w, dist, center):
-    """Stamen / style column in the middle of the flower (yellow), with a swollen head."""
+    """Stamen / style column in the middle of the flower (yellow): short, with a swollen, closed head."""
     c0 = base + axis * (L * 0.03)
-    c1 = base + axis * (L * 0.17)
-    c2 = base + axis * (L * 0.25)
+    c1 = base + axis * (L * 0.1)
+    c2 = base + axis * (L * 0.15)
     n2 = len(b.verts)
-    tube(b, [push(c0)[0], push(c1)[0], push(c2)[0]], [X, X, X], [L * 0.075, L * 0.05, L * 0.09],
-         [w] * 3, [dist] * 3, [0.0] * 3, 8)
+    rings = tube(b, [push(c0)[0], push(c1)[0], push(c2)[0]], [X, X, X], [L * 0.075, L * 0.055, L * 0.085],
+                 [w] * 3, [dist] * 3, [0.0] * 3, 8)
+    if rings:  # round top, no hole
+        cap(b, push(c2)[0], X, axis, L * 0.06, rings[-1], w, dist, 0.0)
     for v in range(n2, len(b.verts)):
         b.col_of[v] = _rgba(center)

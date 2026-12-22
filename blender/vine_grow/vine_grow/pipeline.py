@@ -8,7 +8,7 @@ import bpy
 from mathutils import Vector
 
 from . import binding, colonize, flowers, leaves, points, tangle
-from .mesh import MeshBuilder, assign_vertex_groups, blob, build_mesh, cap, refine, taper_tip, tube
+from .mesh import MeshBuilder, assign_vertex_groups, blob, build_mesh, cap, refine, smooth_chain, taper_tip, tube
 from .sampler import BodySampler
 
 SOURCE_PROP = "vine_grow_source"
@@ -127,11 +127,7 @@ def generate(report, context, target):
         b = MeshBuilder()
         ch = tree.children()
         for seq in colonize.chains(tree):
-            pts = [tree.pos[i].copy() for i in seq]
-            for _ in range(2):  # smooth, then keep it outside the body
-                pts = [pts[0]] + [(pts[k - 1] + pts[k] * 2.0 + pts[k + 1]) * 0.25
-                                  for k in range(1, len(pts) - 1)] + [pts[-1]]
-            pts = [push(p)[0] for p in pts]
+            pts = smooth_chain([tree.pos[i].copy() for i in seq], push)  # smooth, keep it outside the body
             normals = [tree.normal[i] for i in seq]
             rs = [radii[i] for i in seq]
             # The child branch starts inside its parent's tube; give it the child's radius there.
@@ -140,8 +136,17 @@ def generate(report, context, target):
             thick = [min(1.0, r / rmax) for r in rs]
             ws = [node_weights(i) for i in seq]
             free_tip = not ch[seq[-1]]
-            if free_tip and len(pts) > 1:  # a growing tip narrows to a fine point instead of ending cut off
-                rs = taper_tip(pts, rs, max(rs[-1] * 14.0, 0.006 * scale))
+            root_end = tree.parent[seq[0]] < 0
+            if len(pts) > 1:
+                if free_tip:  # a growing tip narrows to a fine point instead of ending cut off
+                    rs = taper_tip(pts, rs, max(rs[-1] * 14.0, 0.006 * scale))
+                else:  # only much thinner shoots go on from here (e.g. a curl): narrow down to them
+                    r_next = max(radii[c] for c in ch[seq[-1]])
+                    if r_next < rs[-1] * 0.7:
+                        rs = taper_tip(pts, rs, max(rs[-1] * 10.0, 0.004 * scale), floor=r_next / rs[-1])
+                if root_end:  # where a vine starts it narrows too, so it does not look cut off there
+                    rs = list(reversed(taper_tip(list(reversed(pts)), list(reversed(rs)),
+                                                 max(rs[0] * 14.0, 0.006 * scale), floor=0.25)))
             # round off the bends of the stems (extra rings only where they turn sharply; the thin,
             # tightly coiled tendrils are left as they are)
             if tree.kind[seq[-1]] != 2:
@@ -150,10 +155,10 @@ def generate(report, context, target):
             b.cur_owner = owner[seq[1]] if len(seq) > 1 else owner[seq[0]]
             b.cur_rand = vine_rand(seq[-1])
             rings = tube(b, pts, normals, rs, ws, dists, thick, P.ring_res)
-            if rings and tree.parent[seq[0]] < 0:  # open base of a vine
+            if rings and root_end:  # pointed start of a vine
                 t = pts[1] - pts[0]
                 t = t.normalized() if t.length_squared > 1e-16 else normals[0]
-                cap(b, pts[0], normals[0], -t, rs[0], rings[0], ws[0], dists[0], thick[0], flip=True)
+                cap(b, pts[0], normals[0], -t, rs[0] * 3.0, rings[0], ws[0], dists[0], thick[0], flip=True)
             if rings and free_tip:  # pointed end
                 t = pts[-1] - pts[-2]
                 t = t.normalized() if t.length_squared > 1e-16 else normals[-1]
