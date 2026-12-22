@@ -10,6 +10,7 @@ faces away from the body. Every vertex is pushed out of the body.
 """
 
 import math
+import random
 
 from mathutils import Vector
 from mathutils.kdtree import KDTree
@@ -99,7 +100,7 @@ def _clear(base, axis, L, opening, stem, keep, free):
     if not free(base, L * 0.12, stem, keep):
         return False
     for u in (0.15, 0.35, 0.55, 0.75, 0.9, 1.0):
-        r = _radius(u, opening) * L
+        r = _radius(u, opening) * L * 1.2  # room for the irregular petals (longer / more open / oval)
         h = _height(u, opening) * L
         n = max(6, int(math.tau * r / (L * 0.1)))
         for j in range(n):
@@ -156,7 +157,9 @@ def _flower(b, tree, radii, a, i, P, scale, push, rng, w, dist, free):
     if best is None:
         return False
     _lift, stem, r_stem, axis, pl, base = best
-    return _make(b, P, rng, push, w, dist, stem, nb, axis, base, L, pl, r_stem, opening)
+    # every flower a little irregular, like the floating ones (own random stream for the shape)
+    return _make(b, P, rng, push, w, dist, stem, nb, axis, base, L, pl, r_stem, opening,
+                 irregular=random.Random(rng.random()))
 
 
 def _make(b, P, rng, push, w, dist, stem, nb, axis, base, L, pl, r_stem, opening, petals_only=False, irregular=None):
@@ -164,7 +167,7 @@ def _make(b, P, rng, push, w, dist, stem, nb, axis, base, L, pl, r_stem, opening
     column and the pedicel coming from `stem` (leaving it along `nb`). Returns True.
     petals_only: only the corolla and the yellow centre column (no pedicel, receptacle or sepals).
     irregular: a random.Random -> every petal a little different (length, spread, flare, tip), the
-    corolla slightly oval and lopsided, with a wavy rim; None -> the regular shape (used on the vines)."""
+    corolla slightly oval and lopsided, with a wavy rim; None -> the regular shape."""
     petal = Vector(P.flower_color) * rng.uniform(0.95, 1.03)
     center = Vector(P.flower_center_color)
     green = Vector(P.leaf_color)
@@ -214,7 +217,8 @@ def _make(b, P, rng, push, w, dist, stem, nb, axis, base, L, pl, r_stem, opening
         rib = 0.04 * max(0.0, math.cos(5.0 * th)) ** 3 * u  # a ridge up the middle of each petal
         if irregular is not None:
             outer = max(0.0, u - 0.6) / 0.4
-            r *= 1.0 + oval * math.cos(2.0 * (at - oval_ph))  # a little oval
+            ramp = min(1.0, max(0.0, (u - 0.25) / 0.35))  # none at the base (it fits the receptacle / sepals)
+            r *= 1.0 + oval * ramp * math.cos(2.0 * (at - oval_ph))  # a little oval
             h += lop * u * u * math.cos(at - lop_ph)  # one side higher
             r += wav * math.sin(wav_n * at + wav_ph) * outer  # wavy rim
             h += wav * 0.8 * math.cos(wav_n * at + wav_ph) * outer + pv(th, "lift") * outer
