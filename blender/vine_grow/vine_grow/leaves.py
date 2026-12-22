@@ -15,7 +15,7 @@ from mathutils import Matrix, Vector
 from . import colonize
 from .mesh import tube
 
-N_RING = 4  # rings from the centre to the margin
+N_RING = 6  # rings from the centre to the margin (enough to bend softly)
 
 
 # Right half of a natural morning-glory-like leaf (traced from a photo): notch at (0, 0), tip at
@@ -88,15 +88,17 @@ def _blade(b, base, A, S, N, L, P, push, w, dist, col, rng):
     gently, the blade twists a little and the midrib lies in a shallow groove."""
     outline = _leaf_outline(P, rng)
     hw = _half_width(outline)
-    droop = P.leaf_droop * rng.uniform(0.6, 1.4)
-    cup_l = P.leaf_cup * rng.uniform(0.6, 1.4)
-    cup_r = P.leaf_cup * rng.uniform(0.6, 1.4)
-    fold = P.leaf_fold * rng.uniform(0.6, 1.3)
-    roll = P.leaf_wave * rng.uniform(0.4, 1.0)
-    twist = rng.uniform(-0.25, 0.25)
+    droop = P.leaf_droop * rng.uniform(0.6, 1.6)
+    cup_l = P.leaf_cup * rng.uniform(0.5, 1.7)
+    cup_r = P.leaf_cup * rng.uniform(0.5, 1.7)
+    fold = P.leaf_fold * rng.uniform(0.6, 1.4)
+    roll = P.leaf_wave * rng.uniform(0.5, 1.2)
+    twist = rng.uniform(-0.4, 0.4)
     waves = rng.randint(3, 5)
     phase = rng.uniform(0.0, math.tau)
-    wave = P.leaf_wave * rng.uniform(0.5, 1.2)
+    wave = P.leaf_wave * rng.uniform(0.6, 1.4)
+    sbend = rng.uniform(-1.0, 1.0)  # a soft S along the length
+    curl = rng.uniform(-1.0, 1.0)  # one half rolls in more than the other
 
     def place(x, y):
         # x: along the midrib, y: to the side (both in units of L)
@@ -104,11 +106,13 @@ def _blade(b, base, A, S, N, L, P, push, w, dist, col, rng):
         edge = max(0.0, min(1.0, (e - 0.55) / 0.45))
         edge = edge * edge * (3.0 - 2.0 * edge)
         cup = cup_r if y > 0.0 else cup_l
-        z = droop * (0.25 * x - 0.7 * x * x)                      # arch down toward the tip
-        z += cup * 0.35 * y * y * (1.1 - 0.6 * x)                 # halves cup up
+        z = droop * 1.25 * (0.25 * x - 0.7 * x * x)               # arch down toward the tip
+        z += cup * 0.5 * y * y * (1.1 - 0.6 * x)                  # halves cup up
+        z += sbend * 0.04 * math.sin(math.pi * 1.6 * max(x, 0.0))  # soft S along the length
+        z += curl * 0.6 * y * y * y                               # one side rolls in more
         z += fold * 0.18 * abs(y) * (1.0 - 0.5 * max(x, 0.0))     # soft V along the midrib
-        z -= roll * 0.05 * edge                                   # edges roll back
-        z += wave * 0.03 * math.sin(waves * math.atan2(y, x - 0.3) + phase) * e * e  # wavy margin
+        z -= roll * 0.07 * edge                                   # edges roll back
+        z += wave * 0.04 * math.sin(waves * math.atan2(y, x - 0.3) + phase) * e * e  # wavy margin
         z += twist * x * y                                        # slight twist
         z -= 0.006 * math.exp(-(y / 0.02) ** 2) * (1.0 - x)        # midrib groove
         p = base + (A * x + S * y + N * z) * L
@@ -165,7 +169,53 @@ def build(b, tree, radii, owner, params, scale, push, rng, node_weights, node_di
             rand_of = getattr(b, "rand_of", None)
             b.cur_rand = rand_of(i) if rand_of else 0.0
             _leaf(b, tree, radii, i, side, P, scale, push, rng, node_weights(i), node_dist(i), r_ref[owner[i]])
+    # the growing tip of every stem ends in a small bud of young, still folded leaves
+    ch = tree.children()
+    for seq in colonize.chains(tree):
+        end = seq[-1]
+        if ch[end] or len(seq) < 2 or tree.kind[end] == 2:
+            continue  # not a free shoot tip (tendrils and curls end in their coil)
+        P = params[owner[end]]
+        if P.leaf_density <= 0.0:
+            continue
+        rand_of = getattr(b, "rand_of", None)
+        b.cur_rand = rand_of(end) if rand_of else 0.0
+        _bud(b, tree, seq[-2], end, P, scale, push, rng, node_weights(end), node_dist(end))
+        count += 1
     return count
+
+
+class _Young:
+    """Leaf settings for the young leaves of a shoot tip: narrow, folded along the midrib, cupped,
+    tips turned up a little instead of hanging."""
+
+    def __init__(self, P):
+        self._P = P
+
+    def __getattr__(self, name):
+        over = {"leaf_fold": 4.0, "leaf_cup": max(0.6, self._P.leaf_cup), "leaf_droop": -0.25,
+                "leaf_wave": 0.15, "leaf_width": self._P.leaf_width * 0.85}
+        return over[name] if name in over else getattr(self._P, name)
+
+
+def _bud(b, tree, prev, end, P, scale, push, rng, w, dist):
+    """Two small young leaves, folded, at the very tip of a stem, pointing on with it."""
+    tip = tree.pos[end]
+    t = tip - tree.pos[prev]
+    t = t.normalized() if t.length_squared > 1e-16 else tree.dir[end]
+    nb = tree.normal[end]
+    young = Vector(P.leaf_color_young).lerp(Vector(P.leaf_color), 0.25) * rng.uniform(0.9, 1.1)
+    col = (min(young.x, 1.0), min(young.y, 1.0), min(young.z, 1.0), 1.0)
+    YP = _Young(P)
+    L1 = P.leaf_size * scale * rng.uniform(0.28, 0.42)
+    for k, (L, roll, back) in enumerate(((L1, 0.0, 0.0), (L1 * rng.uniform(0.5, 0.7), rng.uniform(2.4, 3.4), 0.25))):
+        A = (t + nb * rng.uniform(0.15, 0.45)).normalized()
+        N = nb - A * nb.dot(A)
+        N = N.normalized() if N.length_squared > 1e-10 else A.orthogonal().normalized()
+        N = Matrix.Rotation(roll + rng.uniform(-0.3, 0.3), 3, A) @ N
+        S = N.cross(A).normalized()
+        base = push(tip - t * (L * back))[0]
+        _blade(b, base, A, S, N, L, YP, push, w, dist, col, rng)
 
 
 def _leaf(b, tree, radii, i, side, P, scale, push, rng, w, dist, r_ref):

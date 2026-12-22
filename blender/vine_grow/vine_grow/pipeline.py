@@ -8,7 +8,7 @@ import bpy
 from mathutils import Vector
 
 from . import binding, colonize, flowers, leaves, points, tangle
-from .mesh import MeshBuilder, assign_vertex_groups, blob, build_mesh, cap, tube
+from .mesh import MeshBuilder, assign_vertex_groups, blob, build_mesh, cap, refine, taper_tip, tube
 from .sampler import BodySampler
 
 SOURCE_PROP = "vine_grow_source"
@@ -139,6 +139,14 @@ def generate(report, context, target):
             dists = [min(1.0, plen[i] / maxlen) for i in seq]
             thick = [min(1.0, r / rmax) for r in rs]
             ws = [node_weights(i) for i in seq]
+            free_tip = not ch[seq[-1]]
+            if free_tip and len(pts) > 1:  # a growing tip narrows to a fine point instead of ending cut off
+                rs = taper_tip(pts, rs, max(rs[-1] * 14.0, 0.006 * scale))
+            # round off the bends of the stems (extra rings only where they turn sharply; the thin,
+            # tightly coiled tendrils are left as they are)
+            if tree.kind[seq[-1]] != 2:
+                pts, normals, rs, ws, dists, thick = refine(pts, normals, rs, ws, dists, thick)
+            pts = [push(p)[0] for p in pts]
             b.cur_owner = owner[seq[1]] if len(seq) > 1 else owner[seq[0]]
             b.cur_rand = vine_rand(seq[-1])
             rings = tube(b, pts, normals, rs, ws, dists, thick, P.ring_res)
@@ -146,10 +154,10 @@ def generate(report, context, target):
                 t = pts[1] - pts[0]
                 t = t.normalized() if t.length_squared > 1e-16 else normals[0]
                 cap(b, pts[0], normals[0], -t, rs[0], rings[0], ws[0], dists[0], thick[0], flip=True)
-            if rings and not ch[seq[-1]]:
+            if rings and free_tip:  # pointed end
                 t = pts[-1] - pts[-2]
                 t = t.normalized() if t.length_squared > 1e-16 else normals[-1]
-                cap(b, pts[-1], normals[-1], t, rs[-1], rings[-1], ws[-1], dists[-1], thick[-1])
+                cap(b, pts[-1], normals[-1], t, rs[-1] * 3.0, rings[-1], ws[-1], dists[-1], thick[-1])
         for i, kids in enumerate(ch):
             if len(kids) >= 2:
                 b.cur_owner = owner[i]

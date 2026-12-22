@@ -36,6 +36,64 @@ def _perp(t):
     return t.cross(a).normalized()
 
 
+def refine(pts, normals, radii, weights, dists, thicks, max_turn=0.26, max_sub=3):
+    """Smooth the polyline where it bends: segments next to a sharp turn are split along a Catmull-Rom
+    curve (more pieces the sharper the turn, up to max_sub), so the tube bends round instead of kinking.
+    Straight parts are left as they are (no extra weight). Returns the new lists."""
+    n = len(pts)
+    if n < 3:
+        return pts, normals, radii, weights, dists, thicks
+
+    def turn(k):
+        if k <= 0 or k >= n - 1:
+            return 0.0
+        a, c = pts[k] - pts[k - 1], pts[k + 1] - pts[k]
+        if a.length_squared < 1e-20 or c.length_squared < 1e-20:
+            return 0.0
+        return a.angle(c)
+
+    turns = [turn(k) for k in range(n)]
+    P, N, R, W, D, T = [pts[0]], [normals[0]], [radii[0]], [weights[0]], [dists[0]], [thicks[0]]
+    for k in range(n - 1):
+        m = min(max_sub, max(1, int(math.ceil(max(turns[k], turns[k + 1]) / max_turn))))
+        p0, p1, p2, p3 = pts[max(k - 1, 0)], pts[k], pts[k + 1], pts[min(k + 2, n - 1)]
+        for s in range(1, m):
+            t = s / m
+            t2, t3 = t * t, t * t * t
+            p = (p1 * 2.0 + (p2 - p0) * t + (p0 * 2.0 - p1 * 5.0 + p2 * 4.0 - p3) * t2
+                 + (p1 * 3.0 - p0 - p2 * 3.0 + p3) * t3) * 0.5
+            nn = normals[k].lerp(normals[k + 1], t)
+            P.append(p)
+            N.append(nn.normalized() if nn.length_squared > 1e-12 else normals[k])
+            R.append(radii[k] + (radii[k + 1] - radii[k]) * t)
+            W.append(weights[k] if t < 0.5 else weights[k + 1])
+            D.append(dists[k] + (dists[k + 1] - dists[k]) * t)
+            T.append(thicks[k] + (thicks[k + 1] - thicks[k]) * t)
+        P.append(pts[k + 1])
+        N.append(normals[k + 1])
+        R.append(radii[k + 1])
+        W.append(weights[k + 1])
+        D.append(dists[k + 1])
+        T.append(thicks[k + 1])
+    return P, N, R, W, D, T
+
+
+def taper_tip(pts, radii, length, floor=0.18):
+    """Free shoot tip: the radius narrows smoothly over the last `length` of the stem, down to
+    floor x radius at the very end (a growing tip is fine and pointed, not cut off)."""
+    out = list(radii)
+    d = 0.0
+    for k in range(len(pts) - 1, -1, -1):
+        if k < len(pts) - 1:
+            d += (pts[k + 1] - pts[k]).length
+        if d >= length:
+            break
+        s = d / length
+        s = s * s * (3.0 - 2.0 * s)
+        out[k] = radii[k] * (floor + (1.0 - floor) * s)
+    return out
+
+
 def tube(b, pts, normals, radii, weights, dists, thicks, res):
     n = len(pts)
     if n < 2:
