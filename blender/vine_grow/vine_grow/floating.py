@@ -54,7 +54,8 @@ def _flower_mesh(name, P, scale, rng):
     b = MeshBuilder()
     L = P.flower_size * scale * rng.uniform(0.8, 1.2)
     opening = max(0.05, min(1.0, P.flower_open * rng.uniform(0.85, 1.1)))
-    # petals only (no stalk, receptacle or sepals); the floor of the dish sits just above the water line
+    # petals and the yellow centre column only (no stalk, receptacle or sepals); the floor of the dish sits
+    # just above the water line
     base = Vector((0.0, 0.0, -flowers._height(0.12, opening) * L + 0.02 * L))
     pl = L * 0.25  # (not built)
     stem = base - UP * (L * (flowers.REC_LEN + 0.25))

@@ -162,7 +162,7 @@ def _flower(b, tree, radii, a, i, P, scale, push, rng, w, dist, free):
 def _make(b, P, rng, push, w, dist, stem, nb, axis, base, L, pl, r_stem, opening, petals_only=False, irregular=None):
     """Build one flower: corolla with its base at `base` facing `axis`, receptacle, sepals, centre
     column and the pedicel coming from `stem` (leaving it along `nb`). Returns True.
-    petals_only: only the corolla (no pedicel, receptacle, sepals or centre column).
+    petals_only: only the corolla and the yellow centre column (no pedicel, receptacle or sepals).
     irregular: a random.Random -> every petal a little different (length, spread, flare, tip), the
     corolla slightly oval and lopsided, with a wavy rim; None -> the regular shape (used on the vines)."""
     petal = Vector(P.flower_color) * rng.uniform(0.95, 1.03)
@@ -261,7 +261,8 @@ def _make(b, P, rng, push, w, dist, stem, nb, axis, base, L, pl, r_stem, opening
     for j in range(N_AROUND):
         b.faces.append((floor, rings[0][j], rings[0][(j + 1) % N_AROUND]))
 
-    if petals_only:
+    if petals_only:  # petals and the yellow centre column only
+        _column(b, push, base, axis, X, L, w, dist, center)
         return True
 
     # pedicel + receptacle as one continuous tube: the stalk leaves the stem and bends along a smooth
@@ -336,7 +337,12 @@ def _make(b, P, rng, push, w, dist, stem, nb, axis, base, L, pl, r_stem, opening
             for c in range(across - 1):
                 b.faces.append((r0_[c], r0_[c + 1], r1_[c + 1], r1_[c]))
 
-    # stamen / style column in the middle, with a swollen head
+    _column(b, push, base, axis, X, L, w, dist, center)
+    return True
+
+
+def _column(b, push, base, axis, X, L, w, dist, center):
+    """Stamen / style column in the middle of the flower (yellow), with a swollen head."""
     c0 = base + axis * (L * 0.03)
     c1 = base + axis * (L * 0.17)
     c2 = base + axis * (L * 0.25)
@@ -345,4 +351,3 @@ def _make(b, P, rng, push, w, dist, stem, nb, axis, base, L, pl, r_stem, opening
          [w] * 3, [dist] * 3, [0.0] * 3, 8)
     for v in range(n2, len(b.verts)):
         b.col_of[v] = _rgba(center)
-    return True
