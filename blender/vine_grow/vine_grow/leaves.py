@@ -15,7 +15,8 @@ from mathutils import Matrix, Vector
 from . import colonize
 from .mesh import tube
 
-N_RING = 6  # rings from the centre to the margin (enough to bend softly)
+N_ALONG = 18  # rows of the leaf mesh from the petiole to the tip
+N_ACROSS = 5  # columns from the midrib to the margin, on each side
 
 
 # Right half of a natural morning-glory-like leaf (traced from a photo): notch at (0, 0), tip at
@@ -118,29 +119,78 @@ def _blade(b, base, A, S, N, L, P, push, w, dist, col, rng):
         p = base + (A * x + S * y + N * z) * L
         return push(p)[0]
 
-    cx = 0.3  # the heart is star-shaped around this point on the midrib
-    center = b.vert(place(cx, 0.0), w, dist, 1.0)
-    b.uv_of[center] = (0.5, cx)
-    b.col_of[center] = col
-    rings = []
-    for k in range(1, N_RING + 1):
-        t = (k / N_RING) ** 0.85  # a little denser toward the edge, where it bends most
-        ring = []
-        for al, sd in outline:
-            x, y = cx + (al - cx) * t, sd * t
-            v = b.vert(place(x, y), w, dist, 1.0)
-            b.uv_of[v] = (0.5 + y * 0.5, x)
-            b.col_of[v] = col
-            ring.append(v)
-        rings.append(ring)
-    first = rings[0]
+    # Quad grid that follows the leaf like its veins: rows run from the midrib out to the margin
+    # (like the side veins: fanning out from the petiole in the lobes, then slanting toward the tip),
+    # columns run from the petiole to the tip. Only the petiole point and the tip are triangle fans.
+    right, left = _halves(outline)
+    tip_pt = right[-1]
+    mid = []  # the midrib, from the petiole notch to the tip; it moves on as the margin moves forward
+    run = 0.0
+    for k in range(N_ALONG + 1):
+        f = k / N_ALONG
+        ex = max(0.0, 0.5 * (right[k][0] + left[k][0]))
+        run = max(run, 0.15 * f + 0.85 * ex)
+        mid.append((run, tip_pt[1] * run * run))
+    mid[-1] = tip_pt
+
+    def vert_at(x, y):
+        v = b.vert(place(x, y), w, dist, 1.0)
+        b.uv_of[v] = (0.5 + y * 0.5, x)
+        b.col_of[v] = col
+        return v
+
+    notch = vert_at(0.0, 0.0)
+    tipv = vert_at(*tip_pt)
+    mids = [notch] + [vert_at(*mid[k]) for k in range(1, N_ALONG)] + [tipv]
+    for half, sign in ((right, 1.0), (left, -1.0)):
+        rows = [[notch] * (N_ACROSS + 1)]
+        for k in range(1, N_ALONG):
+            row = [mids[k]]
+            for j in range(1, N_ACROSS + 1):
+                t = j / N_ACROSS
+                x = mid[k][0] + (half[k][0] - mid[k][0]) * t
+                y = mid[k][1] + (half[k][1] - mid[k][1]) * t
+                row.append(vert_at(x, y))
+            rows.append(row)
+        rows.append([tipv] * (N_ACROSS + 1))
+        for k in range(N_ALONG):
+            for j in range(N_ACROSS):
+                q = [rows[k][j], rows[k + 1][j], rows[k + 1][j + 1], rows[k][j + 1]]
+                if sign < 0.0:
+                    q.reverse()  # keep every face turned toward N
+                q = [v for i, v in enumerate(q) if v != q[i - 1]]  # the collapsed petiole / tip rows
+                if len(q) >= 3:
+                    b.faces.append(tuple(q))
+
+
+def _halves(outline):
+    """The two halves of the outline, each from the petiole notch to the tip, resampled evenly by
+    length into N_ALONG + 1 points (right half: side > 0)."""
     n = len(outline)
-    for j in range(n):
-        b.faces.append((center, first[j], first[(j + 1) % n]))  # outline is counter-clockwise: faces N
-    for r0, r1 in zip(rings[:-1], rings[1:]):
-        for j in range(n):
-            j2 = (j + 1) % n
-            b.faces.append((r0[j], r1[j], r1[j2], r0[j2]))
+    i_tip = max(range(n), key=lambda i: outline[i][0])
+    i_notch = min(range(n), key=lambda i: outline[i][0] ** 2 + outline[i][1] ** 2)
+    a = [outline[(i_notch + k) % n] for k in range((i_tip - i_notch) % n + 1)]
+    c = [outline[(i_notch - k) % n] for k in range((i_notch - i_tip) % n + 1)]
+
+    def resample(path):
+        d = [0.0]
+        for p0, p1 in zip(path[:-1], path[1:]):
+            d.append(d[-1] + math.hypot(p1[0] - p0[0], p1[1] - p0[1]))
+        total = d[-1] or 1.0
+        out, j = [], 0
+        for k in range(N_ALONG + 1):
+            t = total * k / N_ALONG
+            while j < len(path) - 2 and d[j + 1] < t:
+                j += 1
+            seg = (d[j + 1] - d[j]) or 1.0
+            u = min(1.0, max(0.0, (t - d[j]) / seg))
+            out.append((path[j][0] + (path[j + 1][0] - path[j][0]) * u, path[j][1] + (path[j + 1][1] - path[j][1]) * u))
+        out[0] = (0.0, 0.0)
+        return out
+
+    a, c = resample(a), resample(c)
+    avg_a = sum(p[1] for p in a) / len(a)
+    return (a, c) if avg_a > 0.0 else (c, a)
 
 
 def build(b, tree, radii, owner, params, scale, push, rng, node_weights, node_dist, r_ref):
