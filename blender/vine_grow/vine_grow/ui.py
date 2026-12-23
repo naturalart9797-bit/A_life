@@ -63,6 +63,7 @@ class VINEGROW_PT_main(_Base, bpy.types.Panel):
         _eye(row, P, "show_points", "点")
         _eye(row, P, "show_vines", "つる")
         _eye(row, P, "show_leaves", "葉")
+        _eye(row, P, "show_flowers", "花")
         layout.prop(P, "viewport_ratio", slider=True)
         nets = pipeline.network_objects(P.target)
         if nets:
@@ -145,6 +146,7 @@ class VINEGROW_PT_flowers(_Base, _Targeted, bpy.types.Panel):
 
     def draw(self, context):
         P = context.scene.vine_grow
+        _eye(self.layout, P, "show_flowers", "花を表示")
         _cols(self.layout, P, ("flower_density", "flower_size", "flower_open"),
               ("flower_color", "flower_center_color"))
         self.layout.label(text="変えたら「つるを生成」し直す", icon="INFO")
@@ -169,6 +171,9 @@ class VINEGROW_PT_float(_Base, bpy.types.Panel):
         row = L.row(align=True)
         row.operator("vine_grow.float", icon="MOD_FLUIDSIM")
         row.operator("vine_grow.float_clear", text="", icon="TRASH")
+        row = L.row(align=True)  # the same eye buttons as in the main panel
+        _eye(row, P, "show_leaves", "葉")
+        _eye(row, P, "show_flowers", "花")
         L.label(text="形・色は「葉」「花」の設定を使う", icon="INFO")
         L.label(text="最初のフレームから再生すると漂う")
 

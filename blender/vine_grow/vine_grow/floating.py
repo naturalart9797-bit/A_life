@@ -468,6 +468,8 @@ def create(context, water, report):
         obj[KIND_PROP] = kind
         obj["vine_grow_float_protos"] = coll.name
         home.objects.link(obj)
+        shown = P.show_flowers if kind == "FLOWERS" else P.show_leaves  # same eye buttons as on the vines
+        obj.hide_viewport = obj.hide_render = not shown
         mod = obj.modifiers.new("水に浮かぶ", "NODES")
         mod.node_group = _build_group(name, water, coll, {
             "Speed": P.float_speed * scale, "Flow Size": size * 10.0, "Turn": 0.3,

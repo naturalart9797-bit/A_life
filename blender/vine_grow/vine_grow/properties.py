@@ -102,8 +102,12 @@ POINT_PROPS = tuple(_point_props().keys())
 
 def _show_leaves_changed(self, context):
     from . import pipeline
-    if self.target is not None:
-        pipeline.sync_leaf_visibility(self.target, self.show_leaves)
+    pipeline.sync_leaf_visibility(self.target, self.show_leaves)  # also the leaves floating on water
+
+
+def _show_flowers_changed(self, context):
+    from . import pipeline
+    pipeline.sync_flower_visibility(self.target, self.show_flowers)  # also the flowers floating on water
 
 
 def _show_vines_changed(self, context):
@@ -165,7 +169,9 @@ class VineGrowSettings(bpy.types.PropertyGroup):
                                description="隣り合う点の密度をなめらかにつなぐ距離")
 
     show_leaves: BoolProperty(name="葉を表示", default=True, update=_show_leaves_changed,
-                              description="葉の表示・非表示（ビューポートとレンダー）")
+                              description="葉の表示・非表示（ビューポートとレンダー。水に浮かべた葉も）")
+    show_flowers: BoolProperty(name="花を表示", default=True, update=_show_flowers_changed,
+                               description="花の表示・非表示（ビューポートとレンダー。水に浮かべた花も）")
     leaf_translucency: FloatProperty(name="葉の透け感", default=0.5, min=0.0, max=1.0, subtype="FACTOR")
     leaf_roughness: FloatProperty(name="葉の粗さ", default=0.5, min=0.0, max=1.0, subtype="FACTOR")
 

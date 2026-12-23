@@ -49,8 +49,27 @@ def vine_objects(target):
     return [o for o in network_objects(target) if not o.get(LEAVES_PROP) and not o.get(FLOWERS_PROP)]
 
 
+def flowers_objects(target):
+    return [o for o in network_objects(target) if o.get(FLOWERS_PROP)]
+
+
+def _floating_objects(kind):
+    """Flowers / leaves floating on water (any water object): kind 'FLOWERS' or 'LEAVES'."""
+    return [o for o in bpy.data.objects if o.get("vine_grow_float") and o.get("vine_grow_float_kind") == kind]
+
+
 def sync_leaf_visibility(target, show):
-    for o in leaves_objects(target):
+    """Leaves on the vines of `target` (if any) and the leaves floating on water."""
+    objs = (leaves_objects(target) if target is not None else []) + _floating_objects("LEAVES")
+    for o in objs:
+        o.hide_viewport = not show
+        o.hide_render = not show
+
+
+def sync_flower_visibility(target, show):
+    """Flowers on the vines of `target` (if any) and the flowers floating on water."""
+    objs = (flowers_objects(target) if target is not None else []) + _floating_objects("FLOWERS")
+    for o in objs:
         o.hide_viewport = not show
         o.hide_render = not show
 
@@ -256,6 +275,7 @@ def generate(report, context, target):
                     report({"WARNING"}, "花のマテリアルの設定に失敗しました: %s" % exc)
                 assign_vertex_groups(fobj, fb, bone_names if mode == "ARMATURE" else set())
                 fobj.hide_select = True
+                fobj.hide_viewport = fobj.hide_render = not P.show_flowers
                 if mode == "ARMATURE":
                     binding.add_armature(fobj, target)
                 elif mode == "SURFACE":
