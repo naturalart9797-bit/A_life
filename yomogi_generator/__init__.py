@@ -18,7 +18,7 @@ v1.1 での主な変更
 bl_info = {
     "name": "Yomogi Generator (ヨモギ生成)",
     "author": "A_life",
-    "version": (1, 12, 0),
+    "version": (1, 13, 0),
     "blender": (3, 6, 0),
     "location": "View3D > Add > Mesh > ヨモギ / サイドバー > ヨモギ",
     "description": "秋 (開花期) のヨモギ (Japanese mugwort) をプロシージャルに生成します",
@@ -527,12 +527,13 @@ def add_ellipsoid(builder, center, axis, length, radius, h, segs=6, rings=4):
     for r in range(1, rings):
         phi = math.pi * r / rings
         z = -math.cos(phi) * length * 0.5
-        rr = math.sin(phi) * radius
+        # 付け根側 (r が小さい) は細く、先 (開口部) ほど太い卵形
+        rr = math.sin(phi) * radius * (0.75 - 0.25 * math.cos(phi))
         for k in range(segs):
             a = TAU * k / segs
             verts.append(center + axis * z + (nn * math.cos(a) + bn * math.sin(a)) * rr)
             uvs.append((k / segs, r / rings))
-    verts.append(center + axis * (length * 0.5))
+    verts.append(center + axis * (length * 0.36))   # 先 (開口部) は平たく、小花がのぞく
     uvs.append((0.5, 1.0))
     top = len(verts) - 1
     faces = []
@@ -883,10 +884,22 @@ def add_heads_on_axis(b, pts, s0, s1, p, rng, side_hint=None):
         side.normalize()
         ang = k * 2.4 + rng.uniform(-0.4, 0.4)
         out = (Matrix.Rotation(ang, 3, tan) @ side).normalized()
-        axis = (out * 0.65 - WORLD_Z * 0.75 + tan * 0.1).normalized()  # うつむく
+        out = Vector((out.x, out.y, out.z * 0.3))   # 上下ではなく横へ出す (真上だと軸に重なる)
+        if out.length < 1e-4:
+            out = side.copy()
+        out.normalize()
         size = L * rng.uniform(0.8, 1.15)
-        center = pos + out * (size * 0.45) + axis * (size * 0.45)
-        add_ellipsoid(b, center, axis, size, size * 0.42, h=1.0)
+        # ごく短い花柄で軸から横へ出て、頭花は下向きにぶら下がる
+        r_axis = p.stem_radius * 0.2
+        ped_len = r_axis + size * rng.uniform(0.15, 0.35)
+        ped_dir = (out + WORLD_Z * 0.2 + tan * 0.3).normalized()
+        base = pos + ped_dir * ped_len
+        axis = (out * 0.35 - WORLD_Z + tan * 0.15).normalized()  # うつむく
+        r_ped = size * 0.07
+        add_tube(b, [pos, pos + ped_dir * (ped_len * 0.6), base + axis * (size * 0.08)],
+                 [r_ped, r_ped * 0.9, r_ped * 1.3], [1.0, 1.0, 1.0], 3, MAT_STEM, cap=False)
+        center = base + axis * (size * 0.5)
+        add_ellipsoid(b, center, axis, size, size * 0.3, h=1.0)
 
 
 # ---------------------------------------------------------------------------
