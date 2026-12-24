@@ -258,6 +258,7 @@ def _make(b, P, rng, push, w, dist, stem, nb, axis, base, L, pl, r_stem, opening
             tipcurl = -0.06 * opening * pv(th, "curl") * max(0.0, f - 0.8) / 0.2 * lobe(th)  # tips curl back
             v = b.vert(place(u, th, lift=tipcurl, at=warp(th)), w, dist, 1.0)
             b.col_of[v] = _rgba(corolla_col(u))
+            b.drops_of[v] = 1.0  # water drops sit on the petals (not on the thin stalk or the sepals)
             ring.append(v)
         rings.append(ring)
     for r0, r1 in zip(rings[:-1], rings[1:]):

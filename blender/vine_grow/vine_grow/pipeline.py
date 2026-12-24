@@ -369,6 +369,116 @@ def growth_node(obj):
 
 
 # ----------------------------------------------------------------------
+def _drop_scale(P):
+    """Water drops have a real size (a few mm on a 1.7 m figure): scaled like the vines."""
+    t = P.target
+    return target_scale(t, P) if t is not None else 1.0
+
+
+def _set_input(node, names, value):
+    for key in names:
+        if key in node.inputs:
+            node.inputs[key].default_value = value
+            return node.inputs[key]
+    return None
+
+
+def _wet(nt, P, bsdf, color, normal, rough, drop_size, density, drop_dark=0.12, mask=None, darken=0.28):
+    """Wet look, as just taken out of water (P.wetness 0..1):
+    - a thin film of water over everything: a clear glossy coat (water IOR) and a smoother surface;
+    - wet colours: a little darker and deeper (less light scattered at the surface);
+    - drops of water beaded on the surface (round, lens-like, very glossy), stuck to the shape as built.
+    color / normal: sockets of the dry colour and normal; rough: dry roughness (number);
+    density: share of places with a drop (number or socket). Links the result into bsdf."""
+    N, L = nt.nodes, nt.links
+    w = P.wetness
+
+    def math(op, a, b=None):
+        m = N.new("ShaderNodeMath")
+        m.operation = op
+        for i, x in enumerate((a, b)):
+            if x is None:
+                continue
+            if isinstance(x, (int, float)):
+                m.inputs[i].default_value = x
+            else:
+                L.new(x, m.inputs[i])
+        return m.outputs[0]
+
+    # drops: one per Voronoi cell where the cell's random value is under `density`, of random size
+    rest = N.new("ShaderNodeAttribute")
+    rest.attribute_name = "vg_rest"
+    vor = N.new("ShaderNodeTexVoronoi")
+    try:
+        vor.voronoi_dimensions = "3D"
+        vor.feature = "F1"
+    except (AttributeError, TypeError):
+        pass
+    L.new(rest.outputs["Vector"], vor.inputs["Vector"])
+    vor.inputs["Scale"].default_value = 1.0 / max(drop_size, 1e-9)
+    sep = N.new("ShaderNodeSeparateColor") if hasattr(bpy.types, "ShaderNodeSeparateColor") else N.new("ShaderNodeSeparateRGB")
+    L.new(vor.outputs["Color"], sep.inputs[0])
+    radius = math("ADD", math("MULTIPLY", sep.outputs[0], 0.28), 0.12)
+    present = math("LESS_THAN", sep.outputs[1], density)
+    if mask is not None:  # only where drops can sit
+        present = math("MULTIPLY", present, mask)
+    q = math("DIVIDE", vor.outputs["Distance"], radius)
+    dome = math("SQRT", math("MAXIMUM", math("SUBTRACT", 1.0, math("MULTIPLY", q, q)), 0.0))
+    height = math("MULTIPLY", math("MULTIPLY", dome, present), w)
+    drop = math("GREATER_THAN", height, 0.001)
+
+    # colour: wet = deeper and a little darker; a bit darker still under a drop
+    hs = N.new("ShaderNodeHueSaturation")
+    hs.inputs["Saturation"].default_value = 1.0 + 0.08 * w
+    hs.inputs["Value"].default_value = 1.0 - darken * w
+    L.new(color, hs.inputs["Color"])
+    dark = N.new("ShaderNodeVectorMath")
+    dark.operation = "SCALE"
+    L.new(hs.outputs["Color"], dark.inputs[0])
+    L.new(math("SUBTRACT", 1.0, math("MULTIPLY", drop, drop_dark * w)), dark.inputs["Scale"])
+    L.new(dark.outputs["Vector"], bsdf.inputs["Base Color"])
+
+    # glossy: the film makes the surface smoother, the drops are almost mirror-smooth
+    film = rough + (0.12 - rough) * w if rough > 0.12 else rough
+    L.new(math("ADD", film, math("MULTIPLY", drop, 0.02 - film)), bsdf.inputs["Roughness"])
+    _set_input(bsdf, ("Coat Weight", "Clearcoat"), 0.5 * w)
+    _set_input(bsdf, ("Coat Roughness", "Clearcoat Roughness"), 0.04)
+    _set_input(bsdf, ("Coat IOR",), 1.33)
+
+    # the drops stand up from the surface like small lenses
+    bump = N.new("ShaderNodeBump")
+    bump.inputs["Strength"].default_value = 1.0
+    if "Distance" in bump.inputs:
+        bump.inputs["Distance"].default_value = drop_size * 0.3
+    L.new(height, bump.inputs["Height"])
+    if normal is not None:
+        L.new(normal, bump.inputs["Normal"])
+    L.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+    for key in ("Coat Normal", "Clearcoat Normal"):
+        if key in bsdf.inputs:
+            L.new(bump.outputs["Normal"], bsdf.inputs[key])
+            break
+    return dark.outputs["Vector"], bump.outputs["Normal"]
+
+
+class _Named:
+    def __init__(self, name):
+        self.name = name
+
+
+def refresh_materials(P):
+    """Rebuild every Vine Grow material in the file from the current settings (vines, leaves, flowers,
+    also those of the flowers and leaves floating on water)."""
+    for mat in list(bpy.data.materials):
+        n = mat.name
+        if n.startswith("VineGrow_Leaf_"):
+            leaf_material(_Named(n[len("VineGrow_Leaf_"):]), P)
+        elif n.startswith("VineGrow_Flower_"):
+            flower_material(_Named(n[len("VineGrow_Flower_"):]), P)
+        elif n.startswith("VineGrow_"):
+            material(_Named(n[len("VineGrow_"):]), P)
+
+
 def material(target, P):
     name = "VineGrow_" + target.name
     mat = bpy.data.materials.get(name) or bpy.data.materials.new(name)
@@ -394,6 +504,9 @@ def material(target, P):
     bsdf.inputs["Roughness"].default_value = P.roughness
     nt.links.new(ramp.outputs["Color"], bsdf.inputs["Base Color"])  # attribute colour
     nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+    if P.wetness > 0.0:  # wet: film of water, deeper colour, small drops on the stems
+        _wet(nt, P, bsdf, ramp.outputs["Color"], bump.outputs["Normal"], P.roughness,
+             0.0015 * _drop_scale(P), 0.3)
     for key in ("Subsurface Weight", "Subsurface"):
         if key in bsdf.inputs:
             bsdf.inputs[key].default_value = P.subsurface
@@ -492,9 +605,22 @@ def leaf_material(target, P):
             break
     L.new(scale.outputs[0], bsdf.inputs["Base Color"])
     L.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+    leaf_col, leaf_nrm = scale.outputs[0], bump.outputs["Normal"]
+    if P.wetness > 0.0:
+        # wet leaf: water beads up on it (more drops toward the tip and the edges, where it runs to)
+        dens = math_node("ADD", math_node("MULTIPLY", math_node("MAXIMUM", math_node("SUBTRACT", along, value=0.55),
+                                                                 value=0.0), value=0.8), value=0.36)
+        dens = math_node("ADD", dens, math_node("MULTIPLY", math_node("MAXIMUM", math_node("SUBTRACT", r, value=0.6),
+                                                                       value=0.0), value=0.5))
+        leaf_col, leaf_nrm = _wet(nt, P, bsdf, scale.outputs[0], bump.outputs["Normal"], P.leaf_roughness,
+                                  0.0026 * _drop_scale(P), dens)
+        for key in ("Specular IOR Level", "Specular"):
+            if key in bsdf.inputs:
+                bsdf.inputs[key].default_value = 0.35 + 0.2 * P.wetness
+                break
     trans = N.new("ShaderNodeBsdfTranslucent")
-    L.new(scale.outputs[0], trans.inputs["Color"])
-    L.new(bump.outputs["Normal"], trans.inputs["Normal"])
+    L.new(leaf_col, trans.inputs["Color"])
+    L.new(leaf_nrm, trans.inputs["Normal"])
     mix = N.new("ShaderNodeMixShader")
     mix.inputs[0].default_value = P.leaf_translucency * 0.55
     L.new(bsdf.outputs[0], mix.inputs[1])
@@ -539,11 +665,18 @@ def flower_material(target, P):
             break
     L.new(col.outputs["Color"], bsdf.inputs["Base Color"])
     L.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+    pet_col, pet_nrm = col.outputs["Color"], bump.outputs["Normal"]
+    if P.wetness > 0.0:  # wet petals: glossy, a few drops, and more see-through (water fills the tissue)
+        on_petal = N.new("ShaderNodeAttribute")
+        on_petal.attribute_name = "vg_drops"  # 1 on the petals: no drops on the thin stalk, sepals, centre
+        pet_col, pet_nrm = _wet(nt, P, bsdf, col.outputs["Color"], bump.outputs["Normal"], 0.45,
+                                0.0025 * _drop_scale(P), 0.22, drop_dark=0.0, darken=0.1,  # (not grey, see-through)
+                                mask=on_petal.outputs["Fac"])
     trans = N.new("ShaderNodeBsdfTranslucent")
-    L.new(col.outputs["Color"], trans.inputs["Color"])
-    L.new(bump.outputs["Normal"], trans.inputs["Normal"])
+    L.new(pet_col, trans.inputs["Color"])
+    L.new(pet_nrm, trans.inputs["Normal"])
     mix = N.new("ShaderNodeMixShader")
-    mix.inputs[0].default_value = 0.3  # petals are thin and let some light through
+    mix.inputs[0].default_value = 0.3 + 0.2 * P.wetness  # petals are thin and let some light through
     L.new(bsdf.outputs[0], mix.inputs[1])
     L.new(trans.outputs[0], mix.inputs[2])
     out = N.new("ShaderNodeOutputMaterial")

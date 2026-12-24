@@ -20,6 +20,7 @@ class MeshBuilder:
         self.cur_rand = 0.0
         self.uv_of = {}  # vertex -> (u, v), optional
         self.col_of = {}  # vertex -> RGBA, optional
+        self.drops_of = {}  # vertex -> 1.0 where water drops may sit (flowers: the petals), optional
 
     def vert(self, co, w, dist, thick):
         self.verts.append(co)
@@ -163,8 +164,15 @@ def blob(b, center, radius, weight, dist, thick, seg=8, rings=5):
 
 def build_mesh(b, name, to_local, color_name=None, attrs=("vine_dist", "vine_thick", "vine_rand")):
     me = bpy.data.meshes.new(name)
-    me.from_pydata([to_local(v) for v in b.verts], [], b.faces)
+    local = [to_local(v) for v in b.verts]
+    me.from_pydata(local, [], b.faces)
     me.update()
+    # the shape as built, kept as an attribute: surface details (water drops) stay put when it moves
+    rest = me.attributes.new(name="vg_rest", type="FLOAT_VECTOR", domain="POINT")
+    rest.data.foreach_set("vector", [c for v in local for c in v])
+    if b.drops_of:
+        a = me.attributes.new(name="vg_drops", type="FLOAT", domain="POINT")
+        a.data.foreach_set("value", [b.drops_of.get(i, 0.0) for i in range(len(b.verts))])
     try:
         me.polygons.foreach_set("use_smooth", [True] * len(b.faces))
     except (AttributeError, TypeError, RuntimeError):

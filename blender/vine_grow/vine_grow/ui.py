@@ -123,6 +123,7 @@ class VINEGROW_PT_look(_Base, _Targeted, bpy.types.Panel):
     def draw(self, context):
         _cols(self.layout, context.scene.vine_grow, ("fine_r_min", "fine_r_max", "ring_res"),
               ("color_thin", "color_thick", "roughness", "subsurface", "bump"))
+        self.layout.prop(context.scene.vine_grow, "wetness", slider=True)
 
 
 class VINEGROW_PT_leaves(_Base, _Targeted, bpy.types.Panel):
@@ -167,6 +168,7 @@ class VINEGROW_PT_float(_Base, bpy.types.Panel):
         if P.float_kind in ("BOTH", "LEAVES"):
             col.prop(P, "float_leaves")
         L.prop(P, "float_size")
+        L.prop(P, "wetness", slider=True)
         L.prop(P, "float_speed")
         row = L.row(align=True)
         row.operator("vine_grow.float", icon="MOD_FLUIDSIM")

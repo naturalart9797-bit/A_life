@@ -124,6 +124,11 @@ def _viewport_ratio_changed(self, context):
         pipeline.sync_display(self.target, self.viewport_ratio / 100.0)
 
 
+def _wetness_changed(self, context):
+    from . import pipeline
+    pipeline.refresh_materials(self)
+
+
 def _redraw(self, context):
     for area in context.screen.areas if context.screen else ():
         if area.type == "VIEW_3D":
@@ -177,6 +182,10 @@ class VineGrowSettings(bpy.types.PropertyGroup):
 
     growth: FloatProperty(name="成長", default=1.0, min=0.0, max=1.0, subtype="FACTOR", update=_growth_changed,
                           description="0: なし → 1: 全体（つるは根元から伸びる）。アニメーションには下の「成長（キーフレーム用）」を使う")
+    wetness: FloatProperty(name="濡れ具合", default=1.0, min=0.0, max=1.0, subtype="FACTOR", update=_wetness_changed,
+                           description="水から上げたばかりのような濡れた質感（0: 乾いている → 1: びっしょり）。"
+                                       "表面の水の膜のツヤ、濡れて深くなった色、玉になった水滴。つる・葉・花と水に浮かべたものすべて")
+
     # --- floating on water ----------------------------------------------
     float_water: PointerProperty(name="水面", type=bpy.types.Object, poll=_is_water,
                                  description="花や葉を浮かべる水のオブジェクト（平面・波立てた平面・流体シミュレーションの水など）")
