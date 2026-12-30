@@ -18,7 +18,7 @@ v1.1 での主な変更
 bl_info = {
     "name": "Yomogi Generator (ヨモギ生成)",
     "author": "A_life",
-    "version": (1, 13, 0),
+    "version": (1, 14, 0),
     "blender": (3, 6, 0),
     "location": "View3D > Add > Mesh > ヨモギ / サイドバー > ヨモギ",
     "description": "秋 (開花期) のヨモギ (Japanese mugwort) をプロシージャルに生成します",
@@ -273,7 +273,7 @@ def _half_outline(L, W, lobes, depth, slant, teeth, petiole, stipules, rng, deta
             big = reach / max(L, 1e-6)              # 大きな裂片ほど小裂片が多い
             n_hi = min(3, int(round(teeth * (1.0 + 4.0 * big))) + (1 if teeth > 0.2 else 0))
             n_lo = max(0, n_hi - 1)
-            lateral(sins[k], sins[k + 1], th, reach, 0.9, n_hi, n_lo,
+            lateral(sins[k], sins[k + 1], th, reach, 0.72, n_hi, n_lo,
                     0.3 + 0.6 * teeth, 0.12)
 
     # ---- 先端部: 側片 1 対 + 中央の裂片 (3 裂) ----
@@ -707,7 +707,7 @@ def build_yomogi(p):
             lobes_k = int(round(p.lobes * (1.12 - s) + srng.uniform(-0.35, 0.35)))
             lobes_k = max(0, min(p.lobes, lobes_k))
             depth_k = p.lobe_depth * (1.0 - 0.45 * s)
-            width_k = p.leaf_width * (1.0 - 0.45 * s ** 1.4)
+            width_k = p.leaf_width * (1.0 - 0.6 * s ** 1.2)   # 上の葉ほど細い
             if lobes_k == 0:
                 width_k *= 0.45
             dry = 0.0
@@ -763,7 +763,7 @@ def build_yomogi(p):
             fs = p.flower_start
             for (s, az, origin) in upper_leaves:
                 rel = (s - fs) / max(1.0 - fs, 1e-6)
-                blen = height * (0.16 * (1.0 - rel) + 0.035) * srng.uniform(0.8, 1.15)
+                blen = height * (0.21 * (1.0 - rel) + 0.04) * srng.uniform(0.8, 1.15)
                 elev = math.radians(42 + 20 * rel + srng.uniform(-6, 6))
                 add_panicle_branch(b, origin, direction_from(az, elev), blen, p, srng)
             add_heads_on_axis(b, pts, 0.86, 1.0, p, srng)
@@ -840,7 +840,7 @@ def add_panicle_branch(b, origin, d, blen, p, rng, depth=0):
     # 基部で起き上がり、頭花の重みで先が垂れる弓なりの穂
     pts = grow_path(origin, d, blen, nseg, rng,
                     rise=0.55 if depth == 0 else 0.25,
-                    droop=p.nod * (1.1 if depth == 0 else 0.8) * rng.uniform(0.7, 1.3),
+                    droop=(0.35 + p.nod) * (1.3 if depth == 0 else 0.9) * rng.uniform(0.7, 1.3),
                     wander=0.35 * p.curviness)
     r0 = p.stem_radius * (0.28 if depth == 0 else 0.16)
     add_tube(b, pts, [r0 * (1.0 - 0.6 * i / nseg) for i in range(nseg + 1)],
@@ -857,12 +857,12 @@ def add_panicle_branch(b, origin, d, blen, p, rng, depth=0):
 
     # 二次の短い穂
     if depth == 0 and blen > 0.05:
-        for k in range(int(blen / 0.035)):
+        for k in range(int(blen / 0.02)):
             u = 0.2 + 0.6 * rng.random()
             pos, tan = sample_path(pts, u)
             sd = (Matrix.Rotation(rng.uniform(0, TAU), 3, tan) @ side).normalized()
             d2 = (tan * 0.75 + sd * 0.55).normalized()
-            add_panicle_branch(b, pos, d2, blen * rng.uniform(0.2, 0.35), p, rng, depth + 1)
+            add_panicle_branch(b, pos, d2, blen * rng.uniform(0.2, 0.4), p, rng, depth + 1)
 
     add_heads_on_axis(b, pts, 0.15, 1.0, p, rng, side_hint=side)
 
@@ -870,7 +870,7 @@ def add_panicle_branch(b, origin, d, blen, p, rng, depth=0):
 def add_heads_on_axis(b, pts, s0, s1, p, rng, side_hint=None):
     """軸に沿って頭花 (小さな楕円体) を互生させる."""
     total = sum((pts[i + 1] - pts[i]).length for i in range(len(pts) - 1)) * (s1 - s0)
-    spacing = 0.0042 / max(p.flower_density, 0.05)
+    spacing = 0.0030 / max(p.flower_density, 0.05)
     n = max(2, int(total / spacing))
     L = p.head_size
     for k in range(n):
@@ -896,8 +896,8 @@ def add_heads_on_axis(b, pts, s0, s1, p, rng, side_hint=None):
         base = pos + ped_dir * ped_len
         axis = (out * 0.35 - WORLD_Z + tan * 0.15).normalized()  # うつむく
         r_ped = size * 0.07
-        add_tube(b, [pos, pos + ped_dir * (ped_len * 0.6), base + axis * (size * 0.08)],
-                 [r_ped, r_ped * 0.9, r_ped * 1.3], [1.0, 1.0, 1.0], 3, MAT_STEM, cap=False)
+        add_tube(b, [pos, base + axis * (size * 0.08)],
+                 [r_ped, r_ped * 1.2], [1.0, 1.0], 3, MAT_STEM, cap=False)
         center = base + axis * (size * 0.5)
         add_ellipsoid(b, center, axis, size, size * 0.3, h=1.0)
 
@@ -1024,7 +1024,7 @@ def make_leaf_material(p):
 
     col = _mix(nt, p.leaf_color, p.leaf_color2, _noise(nt, p.leaf_noise_scale, (-900, 250)),
                (-650, 250), "表の色 1 / 2")
-    col = _mix(nt, col, p.vein_color, _ramp(nt, u, 0.05, 0.0, (-650, -50), "葉脈"),
+    col = _mix(nt, col, p.vein_color, _ramp(nt, u, 0.03, 0.0, (-650, -50), "葉脈"),
                (-400, 200), "葉脈")
     geo = _node(nt, "ShaderNodeNewGeometry", (-400, -100))
     col = _mix(nt, col, p.underside_color, geo.outputs["Backfacing"], (-150, 150), "表 / 裏")
@@ -1086,7 +1086,7 @@ class MESH_OT_yomogi_add(bpy.types.Operator):
                                unit='LENGTH', subtype='DISTANCE')
     leaf_width: FloatProperty(name="葉の幅 (比率)", default=0.8, min=0.1, max=1.5)
     lobes: IntProperty(name="裂片数 (片側)", default=3, min=0, max=6)
-    lobe_depth: FloatProperty(name="切れ込みの深さ", default=0.8, min=0.0, max=0.97,
+    lobe_depth: FloatProperty(name="切れ込みの深さ", default=0.86, min=0.0, max=0.97,
                               subtype='FACTOR')
     lobe_slant: FloatProperty(name="裂片の前傾", default=0.45, min=0.0, max=1.0,
                               subtype='FACTOR')
@@ -1101,32 +1101,32 @@ class MESH_OT_yomogi_add(bpy.types.Operator):
     flower_start: FloatProperty(name="花序の開始位置", default=0.55, min=0.1, max=0.95,
                                 subtype='FACTOR')
     flower_density: FloatProperty(name="頭花の密度", default=1.0, min=0.0, max=4.0)
-    head_size: FloatProperty(name="頭花のサイズ", default=0.0035, min=0.0005, max=0.03,
+    head_size: FloatProperty(name="頭花のサイズ", default=0.0027, min=0.0005, max=0.03,
                              unit='LENGTH', subtype='DISTANCE')
 
     # 品質・色
     detail: FloatProperty(name="ディテール", default=1.0, min=0.3, max=3.0)
     leaf_color: FloatVectorProperty(name="葉 (表) 色 1", subtype='COLOR', size=3,
-                                    default=(0.050, 0.100, 0.030), min=0.0, max=1.0)
+                                    default=(0.060, 0.140, 0.030), min=0.0, max=1.0)
     leaf_color2: FloatVectorProperty(name="葉 (表) 色 2", subtype='COLOR', size=3,
-                                     default=(0.075, 0.125, 0.040), min=0.0, max=1.0,
+                                     default=(0.100, 0.190, 0.040), min=0.0, max=1.0,
                                      description="色 1 とノイズで混ぜて色ムラを作る")
     leaf_noise_scale: FloatProperty(name="色ムラの細かさ", default=25.0, min=0.0, max=500.0)
     vein_color: FloatVectorProperty(name="葉脈 (表)", subtype='COLOR', size=3,
-                                    default=(0.120, 0.170, 0.055), min=0.0, max=1.0,
+                                    default=(0.140, 0.230, 0.055), min=0.0, max=1.0,
                                     description="中肋と側脈. やや淡い黄緑")
     underside_color: FloatVectorProperty(name="葉の裏 (白い綿毛)", subtype='COLOR', size=3,
-                                         default=(0.42, 0.44, 0.39), min=0.0, max=1.0)
+                                         default=(0.58, 0.60, 0.55), min=0.0, max=1.0)
     stem_color: FloatVectorProperty(name="茎", subtype='COLOR', size=3,
-                                    default=(0.075, 0.050, 0.045), min=0.0, max=1.0)
+                                    default=(0.110, 0.120, 0.050), min=0.0, max=1.0)
     leaf_roughness: FloatProperty(name="葉の粗さ", default=0.6, min=0.0, max=1.0,
                                   subtype='FACTOR')
     leaf_sheen: FloatProperty(name="綿毛のつや (Sheen)", default=0.5, min=0.0, max=1.0,
                               subtype='FACTOR')
     flower_color: FloatVectorProperty(name="花 色 1", subtype='COLOR', size=3,
-                                      default=(0.20, 0.13, 0.065), min=0.0, max=1.0)
+                                      default=(0.36, 0.38, 0.28), min=0.0, max=1.0)
     flower_color2: FloatVectorProperty(name="花 色 2", subtype='COLOR', size=3,
-                                       default=(0.26, 0.20, 0.09), min=0.0, max=1.0,
+                                       default=(0.30, 0.22, 0.16), min=0.0, max=1.0,
                                        description="色 1 とノイズで混ぜて色ムラを作る")
 
     def draw(self, context):
