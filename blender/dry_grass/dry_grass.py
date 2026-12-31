@@ -18,7 +18,7 @@
 bl_info = {
     "name": "Dry Grass Generator (チガヤ)",
     "author": "A_life",
-    "version": (3, 5, 0),
+    "version": (3, 6, 0),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > 乾燥草",
     "description": "秋のチガヤのような草を 1 株ずつ軽いメッシュで生成する。色はサイドバーのグラデーションで設定",
@@ -49,11 +49,8 @@ SETTINGS = {
     "blade_count": ("int", 14, 1, 200, "葉の数", "1 株の葉の数"),
     "shoots": ("int", 5, 1, 30, "芽の数", "葉をまとめて出す芽の数。葉は芽ごとに鞘から左右交互に出る"),
     "base_radius": ("float", 0.1, 0.0, 1.0, "広がる範囲", "芽が散らばる範囲の半径 (m)。チガヤは地下茎で広がる"),
-    "blade_width": ("float", 0.008, 0.001, 0.1, "葉の幅", "葉の最大幅 (m)"),
-    "sheath": ("float", 0.08, 0.0, 0.5, "鞘の高さ", "葉の下部が鞘になって互いに包み合い、束のまま立ち上がる高さ (葉の長さに対する割合)"),
-    "sheath_width": ("float", 1.0, 0.1, 3.0, "鞘の太さ", "鞘が重なった束の太さ (葉の幅に対する倍率)"),
-    "bury": ("float", 0.01, 0.0, 0.1, "埋まる深さ", "根元が地面に埋まる深さ (m)。原点は地面の位置のまま"),
-    "old_sheaths": ("float", 0.5, 0.0, 3.0, "古い枯れ鞘", "根元を外側から包む、古い枯れた鞘の切れ端の量 (芽 1 本あたりの平均枚数)。色は「枯れ葉の色」"),
+    "blade_width": ("float", 0.012, 0.001, 0.1, "葉の幅", "葉の最大幅 (m)"),
+    "sheath": ("float", 0.15, 0.0, 0.5, "鞘の高さ", "葉が鞘に包まれて束のまま立ち上がる高さ (葉の長さに対する割合)"),
     "spread": ("float", 12.0, 0.0, 85.0, "葉の開き", "鞘から出た葉が垂直から開く角度 (度)"),
     "variation": ("float", 0.7, 0.0, 1.0, "ばらつき", "葉ごとの長さ・開き・しなり・曲がりのばらつき"),
     # しなり
@@ -61,7 +58,7 @@ SETTINGS = {
     "kink_ratio": ("float", 0.05, 0.0, 1.0, "折れた葉の割合", "途中でなめらかに折れ曲がって垂れた葉の割合"),
     "twist": ("float", 0.4, 0.0, 2.0, "ねじれ", "葉が長さ方向にねじれる量"),
     "fold": ("float", 0.3, 0.0, 1.0, "葉の折れ (V字)", "葉が中央の脈で V 字に折れる深さ。先へ行くほど平らになる"),
-    "segments": ("int", 16, 4, 48, "葉の分割数", "1 枚の葉の長さ方向の分割数。小さいほど軽いがカクカクする"),
+    "segments": ("int", 32, 4, 96, "葉の分割数", "1 枚の葉の長さ方向の分割数。小さいほど軽いがカクカクする"),
     "dead_ratio": ("float", 0.08, 0.0, 1.0, "枯れ葉の割合", "枯れ葉の色になる葉の割合 (色はマテリアル欄の「枯れ葉の色」)"),
     # 風
     "wind": ("float", 0.0, 0.0, 3.0, "風", "葉が風下へなびく強さ"),
@@ -152,36 +149,27 @@ ATTR_T = "grass_t"        # 葉の付け根 0 → 葉先 1
 ATTR_RAND = "grass_rand"  # 葉ごとの色のずれ (-0.5..0.5、外側の古い葉ほど大きい)
 ATTR_DEAD = "grass_dead"  # 枯れ葉なら 1
 ATTR_MID = "grass_mid"    # 中央脈で 1、縁で 0
-ATTR_SHEATH = "grass_sheath"  # 鞘の束で 1、葉の付け根の少し上までで 0 に変わる (鞘の色の混ざり具合)
 ATTR_PICK = "grass_pick"  # 葉ごとの乱数 0..1 (マテリアルが「赤い葉の割合」と比べて緑の葉か赤い葉かを選ぶ)
-
-
-COLS = (-1.0, -0.5, 0.0, 0.5, 1.0)  # 葉の断面の頂点 (幅方向の位置)
 
 
 class MeshBuilder:
     def __init__(self):
         self.verts = []
         self.faces = []
-        self.attrs = {ATTR_T: [], ATTR_RAND: [], ATTR_DEAD: [], ATTR_MID: [], ATTR_PICK: [], ATTR_SHEATH: []}
+        self.attrs = {ATTR_T: [], ATTR_RAND: [], ATTR_DEAD: [], ATTR_MID: [], ATTR_PICK: []}
         self.pick = 0.0
-        self.sheath_fade = 0.1  # 葉の付け根からこの割合までは鞘の色から葉の色へ移る
 
-    def _vert(self, co, t, rand, dead, mid, sheath=None):
+    def _vert(self, co, t, rand, dead, mid):
         self.verts.append(co)
         a = self.attrs
-        a[ATTR_SHEATH].append(1.0 - smoothstep(0.0, self.sheath_fade, t) if sheath is None else sheath)
         a[ATTR_PICK].append(self.pick)
         a[ATTR_T].append(t)
         a[ATTR_RAND].append(rand)
         a[ATTR_DEAD].append(dead)
         a[ATTR_MID].append(mid)
 
-    def add_leaf(self, pts, widths, folds, side0, twist, rand, dead, pointed=True, floor=0.0, sheath=None):
-        """中央の脈で折れた葉 (5 頂点 × 行、断面は放物線なので深く折ると U 字に巻く)。
-        pointed なら先端は 1 点にすぼめ、そうでなければ平らに途切れる。"""
-        if not pointed:
-            pts = pts + [pts[-1]]  # 下のループが最後の行まで作るように番兵を足す
+    def add_leaf(self, pts, widths, folds, side0, twist, rand, dead):
+        """中央の脈で V 字に折れた葉 (3 頂点 × 行)。先端は 1 点にすぼめる。"""
         o = len(self.verts)
         n = len(pts)
         tans = tangents_of(pts)
@@ -193,24 +181,20 @@ class MeshBuilder:
             side = Quaternion(tan, twist * t) @ side
             nrm = tan.cross(side)
             hw = widths[i] * 0.5
-            lift = widths[i] * folds[i] * 0.5
+            lift = nrm * (widths[i] * folds[i] * 0.5)
             p = pts[i]
-            for j, u in enumerate(COLS):
-                q = p + side * (hw * u) + nrm * (lift * u * u)
-                q.z = max(q.z, floor)
-                self._vert(q, t, rand, dead, 1.0 if j == len(COLS) // 2 else 0.0, sheath)
-        rows = n - 1
-        nc = len(COLS)
-        for i in range(rows - 1):
-            a, b = o + i * nc, o + (i + 1) * nc
-            for j in range(nc - 1):
-                self.faces.append((a + j, a + j + 1, b + j + 1, b + j))
-        if not pointed:
-            return
+            for j, q in enumerate((p - side * hw + lift, p, p + side * hw + lift)):
+                q.z = max(q.z, 0.0)
+                self._vert(q, t, rand, dead, 1.0 if j == 1 else 0.0)
         self._vert(pts[-1].copy(), 1.0, rand, dead, 0.0)
-        a, tip = o + (rows - 1) * nc, len(self.verts) - 1
-        for j in range(nc - 1):
-            self.faces.append((a + j, a + j + 1, tip))
+        rows = n - 1
+        for i in range(rows - 1):
+            a, b = o + i * 3, o + (i + 1) * 3
+            self.faces.append((a, a + 1, b + 1, b))
+            self.faces.append((a + 1, a + 2, b + 2, b + 1))
+        a, tip = o + (rows - 1) * 3, len(self.verts) - 1
+        self.faces.append((a, a + 1, tip))
+        self.faces.append((a + 1, a + 2, tip))
 
 
 def build_mesh(s):
@@ -221,6 +205,7 @@ def build_mesh(s):
     spread = math.radians(s.spread)
     v = s.variation
     n = s.segments
+    ns = 3 if s.sheath > 0 else 0
     # 株全体が少し片側に傾く (完全な放射状にしない)
     lean_az = rng.uniform(0.0, math.tau)
     lean = Vector((math.cos(lean_az), math.sin(lean_az), 0.0)) * (rng.uniform(0.0, 0.35) * v)
@@ -234,7 +219,7 @@ def build_mesh(s):
             + Vector((rng.gauss(0, 1), rng.gauss(0, 1), 0.0)) * 0.05 * v
         axis = (UP + tilt).normalized()
         plane = rng.uniform(0.0, math.pi)  # 葉が左右交互に並ぶ面の向き
-        sheath = s.height * s.sheath * lerp(1.0, rng.uniform(0.7, 1.3), v)
+        sheath = s.height * s.sheath * lerp(1.0, rng.uniform(0.6, 1.4), v)
         shoots.append({"pos": pos, "axis": axis, "plane": plane, "vigor": rng.uniform(0.6, 1.0),
                        "sheath": sheath, "k": 0, "mb": MeshBuilder()})
     for b in range(s.blade_count):
@@ -244,14 +229,9 @@ def build_mesh(s):
         dead = rng.random() < s.dead_ratio
         # 芽の外側 (古い) の葉ほど長く・よく開き・垂れ、鞘の低い位置から出る。内側の若い葉は短く立つ
         age = 1.0 / (1.0 + k * 0.5)
+        sheath_len = sh["sheath"] * (0.55 + 0.6 * (1.0 - age))
         side = 1.0 if k % 2 == 0 else -1.0
         pdir = Vector((math.cos(sh["plane"]), math.sin(sh["plane"]), 0.0)) * side
-        # 根元: 葉の下部 (鞘) が U 字に巻いて内側の葉を包み、互い違いに重なって 1 本の束に見える。
-        # 外側の古い葉ほど鞘が太く (外から包む)、短い。内側の若い葉は細く、長い鞘の中から伸びてくる
-        bundle_r = s.blade_width * s.sheath_width * 0.5
-        wrap_r = bundle_r * lerp(0.35, 1.0, age)
-        sheath_len = (sh["sheath"] * lerp(1.15, 0.6, age) + s.bury) if sh["sheath"] > 0 else 0.0
-        start = sh["pos"] - sh["axis"] * s.bury + pdir * (wrap_r * 0.5)
         out = horizontal(sh["axis"], pdir) * 0.4 + pdir * age \
             + Vector((rng.gauss(0, 1), rng.gauss(0, 1), 0.0)) * 0.3 * v
         out = horizontal(out, pdir)
@@ -263,54 +243,24 @@ def build_mesh(s):
         kink = None
         if rng.random() < s.kink_ratio * (0.5 + age):
             kink = (rng.uniform(0.4, 0.75), math.radians(rng.uniform(20.0, 45.0)))
-        ns = 3 if sheath_len > 0 else 0
-        pts = leaf_curve(rng, start, sh["axis"], sheath_len, ns, out, elev0, blade_len, n, droop,
+        pts = leaf_curve(rng, sh["pos"], sh["axis"], sheath_len, ns, out, elev0, blade_len, n, droop,
                          wind * (0.5 if dead else 1.0), curl, kink)
-        # 幅と折れ: 鞘は内側の葉を包む太さで深く U 字に巻く。鞘の口でいったん少し細くなり、
-        # 葉身は 2 割ほどで最大幅になって長くとがる。V 字の折れは先へ行くほど平らになる
+        # 幅と折れ: 鞘は細く深く折れて茎を包む。葉身は鞘の口で広がり、2 割ほどで最大、長くとがる
         width = s.blade_width * lerp(1.0, rng.uniform(0.7, 1.2), v) * (0.7 + 0.3 * age)
-        sheath_w = max(wrap_r * 2.2, width * 0.6)
         widths, folds = [], []
-        for i in range(ns):
-            u = i / max(1, ns)
-            widths.append(lerp(sheath_w, sheath_w * 0.85, u))
-            folds.append(1.6)
-        collar = width * 0.55
-        for i in range(n + 1):
+        for i in range(ns + 1):
+            widths.append(width * 0.4)
+            folds.append(1.0)
+        for i in range(1, n + 1):
             t = i / n
-            w = width * min(1.0, 0.55 + 2.25 * t) * (1.0 - t) ** 0.75
-            if ns:
-                w = lerp(lerp(sheath_w * 0.85, collar, smoothstep(0.0, 0.04, t)), w, smoothstep(0.03, 0.15, t))
-            widths.append(w)
-            folds.append(lerp(1.6 if ns else 0.9, s.fold, smoothstep(0.0, 0.15, t)) * (1.0 - 0.75 * t))
+            widths.append(width * min(1.0, 0.45 + 2.75 * t) * (1.0 - t) ** 0.75)
+            folds.append(s.fold * (1.0 - 0.75 * t))
         # 色のずれ: 外側の古い葉ほど先へずれる (= 紅葉・枯れが進んで見える)
         rand = min(0.5, max(-0.5, rng.uniform(-0.3, 0.3) + (age - 0.6) * 0.5))
         side0 = UP.cross(out)
         mb = sh["mb"]
         mb.pick = rng.random()
-        mb.sheath_fade = (ns + 1.5) / (ns + n) if ns else 0.08  # 鞘の部分は鞘の色、鞘の口の先で葉の色へ
-        mb.add_leaf(pts, widths, folds, side0, s.twist * rng.uniform(-1.0, 1.0), rand, 1.0 if dead else 0.0,
-                    floor=-s.bury)
-    # 根元に残る古い枯れ鞘 (いちばん外側から包む、先の無くなった鞘)
-    for sh in shoots:
-        mb = sh["mb"]
-        if not mb.faces:
-            continue
-        mb.pick = 0.0
-        bundle_r = s.blade_width * s.sheath_width * 0.5
-        base = sh["pos"] - sh["axis"] * s.bury  # 少し地面に埋める
-        count = int(s.old_sheaths) + (1 if rng.random() < s.old_sheaths % 1.0 else 0)
-        for _ in range(count):
-            # 古い鞘: 束を外側から包む短い切れ端。深く U 字に巻いて束に沿い、先は平らに途切れる
-            az = rng.uniform(0.0, math.tau)
-            o = Vector((math.cos(az), math.sin(az), 0.0))
-            p0 = base + o * (bundle_r * 0.55)
-            h = max(sh["sheath"], s.height * 0.02) * rng.uniform(0.3, 0.7) + s.bury
-            d = (sh["axis"] + o * math.tan(math.radians(rng.uniform(2.0, 10.0)))).normalized()
-            pts = [p0 + d * (h * j / 3) for j in range(4)]
-            w = bundle_r * 2.4 * rng.uniform(0.9, 1.2)
-            mb.add_leaf(pts, [w, w * 0.95, w * 0.85, w * 0.7], [1.6, 1.5, 1.3, 1.0], UP.cross(o), rng.uniform(-0.3, 0.3),
-                        0.0, 1.0, pointed=False, floor=-s.bury, sheath=1.0)  # 色は「枯れ葉の色」
+        mb.add_leaf(pts, widths, folds, side0, s.twist * rng.uniform(-1.0, 1.0) * 2.0, rand, 1.0 if dead else 0.0)
     return [(sh["pos"], sh["mb"]) for sh in shoots if sh["mb"].faces]
 
 
@@ -339,8 +289,7 @@ DEFAULT_RAMP_RED = (
 DEFAULT_RED_RATIO = 0.15
 DEFAULT_DEAD = (0.30, 0.27, 0.22)
 DEFAULT_MIDRIB = (0.70, 0.66, 0.52)
-DEFAULT_SHEATH = (0.20, 0.13, 0.11)  # 鞘: 白っぽく紫褐色を帯びた色
-MATERIAL_NODES = ("GrassRampGreen", "GrassRampRed", "GrassRedRatio", "GrassVariation", "GrassSheath", "GrassDead",
+MATERIAL_NODES = ("GrassRampGreen", "GrassRampRed", "GrassRedRatio", "GrassVariation", "GrassDead",
                   "GrassMidrib", "GrassMidribAmount", "GrassBSDF")
 
 
@@ -367,20 +316,14 @@ def get_material():
     古い形式 (グラデーション 1 本) の Chigaya は作り直す。そのグラデーションは赤い葉に引き継ぐ。
     """
     mat = bpy.data.materials.get(MATERIAL_NAME)
-    green_stops, red_stops = DEFAULT_RAMP_GREEN, DEFAULT_RAMP_RED
+    red_stops = DEFAULT_RAMP_RED
     if mat is not None and mat.node_tree is not None:
         nodes = mat.node_tree.nodes
         if all(nodes.get(x) is not None for x in MATERIAL_NODES):
             return mat
-        # 古い形式から作り直すときは、編集済みのグラデーションを引き継ぐ
-        def stops(node):
-            return [(el.position, tuple(el.color)) for el in node.color_ramp.elements]
-        if nodes.get("GrassRamp") is not None:
-            red_stops = stops(nodes["GrassRamp"])
-        if nodes.get("GrassRampRed") is not None:
-            red_stops = stops(nodes["GrassRampRed"])
-        if nodes.get("GrassRampGreen") is not None:
-            green_stops = stops(nodes["GrassRampGreen"])
+        old = nodes.get("GrassRamp")
+        if old is not None:
+            red_stops = [(el.position, tuple(el.color)) for el in old.color_ramp.elements]
     if mat is None:
         mat = bpy.data.materials.new(MATERIAL_NAME)
     mat.diffuse_color = (*DEFAULT_RAMP_GREEN[1][1], 1.0)
@@ -413,7 +356,7 @@ def get_material():
     nt.links.new(t, shift.inputs[2])
 
     ramps = []
-    for name, label, stops, y in (("GrassRampGreen", "緑の葉", green_stops, 350),
+    for name, label, stops, y in (("GrassRampGreen", "緑の葉", DEFAULT_RAMP_GREEN, 350),
                                   ("GrassRampRed", "赤い葉", red_stops, 50)):
         ramp = nt.nodes.new("ShaderNodeValToRGB")
         ramp.name = name
@@ -454,16 +397,7 @@ def get_material():
     mix_dead.location = (-200, 100)
     _sock(mix_dead.inputs, "B_Color").default_value = (*DEFAULT_DEAD, 1.0)
     nt.links.new(dead, _sock(mix_dead.inputs, "Factor_Float"))
-    sheath = attr(ATTR_SHEATH, "鞘", -700)
-    mix_sheath = nt.nodes.new("ShaderNodeMix")
-    mix_sheath.name = "GrassSheath"
-    mix_sheath.label = "根元 (鞘) の色"
-    mix_sheath.data_type = "RGBA"
-    mix_sheath.location = (-450, -100)
-    _sock(mix_sheath.inputs, "B_Color").default_value = (*DEFAULT_SHEATH, 1.0)
-    nt.links.new(sheath, _sock(mix_sheath.inputs, "Factor_Float"))
-    nt.links.new(_sock(mix_red.outputs, "Result_Color"), _sock(mix_sheath.inputs, "A_Color"))
-    nt.links.new(_sock(mix_sheath.outputs, "Result_Color"), _sock(mix_dead.inputs, "A_Color"))
+    nt.links.new(_sock(mix_red.outputs, "Result_Color"), _sock(mix_dead.inputs, "A_Color"))
 
     mid_amt = nt.nodes.new("ShaderNodeMath")
     mid_amt.name = "GrassMidribAmount"
@@ -511,7 +445,6 @@ def draw_material_controls(layout):
     col = box.column(align=True)
     col.prop(nodes["GrassRedRatio"].inputs[1], "default_value", text="赤い葉の割合")
     col.prop(nodes["GrassVariation"].inputs[1], "default_value", text="葉ごとの色のずれ")
-    col.prop(_sock(nodes["GrassSheath"].inputs, "B_Color"), "default_value", text="根元 (鞘) の色")
     col.prop(_sock(nodes["GrassDead"].inputs, "B_Color"), "default_value", text="枯れ葉の色")
     col.prop(_sock(nodes["GrassMidrib"].inputs, "B_Color"), "default_value", text="中央脈の色")
     col.prop(nodes["GrassMidribAmount"].inputs[1], "default_value", text="中央脈の強さ")
@@ -606,8 +539,7 @@ class DRYGRASS_OT_add(bpy.types.Operator):
 
 
 PANEL_LAYOUT = (
-    ("形", ("height", "blade_count", "shoots", "base_radius", "blade_width", "spread", "variation")),
-    ("根元", ("sheath", "sheath_width", "bury", "old_sheaths")),
+    ("形", ("height", "blade_count", "shoots", "base_radius", "blade_width", "sheath", "spread", "variation")),
     ("しなり", ("droop", "kink_ratio", "twist", "fold", "segments", "dead_ratio")),
     ("風", ("wind", "wind_dir")),
 )
