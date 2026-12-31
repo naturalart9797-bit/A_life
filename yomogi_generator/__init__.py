@@ -18,7 +18,7 @@ v1.1 での主な変更
 bl_info = {
     "name": "Yomogi Generator (ヨモギ生成)",
     "author": "A_life",
-    "version": (1, 14, 0),
+    "version": (1, 15, 0),
     "blender": (3, 6, 0),
     "location": "View3D > Add > Mesh > ヨモギ / サイドバー > ヨモギ",
     "description": "秋 (開花期) のヨモギ (Japanese mugwort) をプロシージャルに生成します",
@@ -30,10 +30,12 @@ import random
 
 import bpy
 from bpy.props import (
+    BoolProperty,
     EnumProperty,
     FloatProperty,
     FloatVectorProperty,
     IntProperty,
+    PointerProperty,
 )
 from mathutils import Matrix, Vector
 
@@ -69,9 +71,19 @@ class MeshBuilder:
             self.faces.append(tuple(i + off for i in f))
             self.face_slot.append(slot)
 
-    def to_mesh(self, name):
+    def merge(self, other):
+        off = len(self.verts)
+        self.verts.extend(other.verts)
+        self.uv.extend(other.uv)
+        self.faces.extend(tuple(i + off for i in f) for f in other.faces)
+        self.face_slot.extend(other.face_slot)
+
+    def to_mesh(self, name, origin=(0.0, 0.0, 0.0)):
+        """origin がオブジェクトの原点になるよう頂点をずらしてメッシュを作る."""
         me = bpy.data.meshes.new(name)
-        me.from_pydata(self.verts, [], self.faces)
+        ox, oy, oz = origin
+        me.from_pydata([(x - ox, y - oy, z - oz) for x, y, z in self.verts], [],
+                       self.faces)
         me.polygons.foreach_set("material_index", self.face_slot)
         me.polygons.foreach_set("use_smooth", [True] * len(self.faces))
 
@@ -615,8 +627,11 @@ def grow_path(start, direction, length, nseg, rng, rise=0.0, droop=0.0, wander=0
 # ---------------------------------------------------------------------------
 
 def build_yomogi(p):
+    """株を作る. Returns [(株元の位置, MeshBuilder), ...] (茎 1 本ごと).
+
+    ロゼット葉はその株元の茎に含める.
+    """
     rng = random.Random(p.seed)
-    b = MeshBuilder()
     size_mul = 0.92
     flowering = p.flower_density > 0.0
     curvy = p.curviness
@@ -656,7 +671,9 @@ def build_yomogi(p):
             a = rng.uniform(0, TAU)
         bases.append(Vector((r * math.cos(a), r * math.sin(a), 0.0)))
 
+    builders = [MeshBuilder() for _ in bases]
     for si, base in enumerate(bases):
+        b = builders[si]
         srng = random.Random(p.seed * 7919 + si * 104729)
         height = p.height * max(0.2, 1.0 + srng.uniform(-1, 1) * p.height_var)
         lean_a = srng.uniform(0, TAU)
@@ -772,6 +789,7 @@ def build_yomogi(p):
     n_ros = p.rosette_leaves
     if n_ros > 0:
         for ci, base in enumerate(bases):
+            b = builders[ci]
             crng = random.Random(p.seed * 31 + ci * 977)
             count = n_ros if ci == 0 else max(0, int(n_ros * crng.uniform(0.3, 0.8)))
             az0 = crng.uniform(0, TAU)
@@ -787,7 +805,7 @@ def build_yomogi(p):
                 add_leaf(b, base + Vector((0, 0, 0.003)), direction_from(az, elev),
                          crng.uniform(-0.25, 0.25), params, h=0.0, var=crng.random(),
                          dry=dry, age=0.0, ground=0.002)
-    return b
+    return list(zip(bases, builders))
 
 
 def add_leafy_branch(b, origin, az, blen, size, s_parent, p, rng, leaf_params):
@@ -1052,12 +1070,8 @@ def make_materials(p):
 # Operator / UI
 # ---------------------------------------------------------------------------
 
-class MESH_OT_yomogi_add(bpy.types.Operator):
-    """ヨモギを生成して 3D カーソル位置に追加"""
-    bl_idname = "mesh.yomogi_add"
-    bl_label = "ヨモギを追加"
-    bl_options = {'REGISTER', 'UNDO'}
-
+class YomogiSettings(bpy.types.PropertyGroup):
+    """サイドバー「ヨモギ」タブの設定 (シーンに保存)."""
     seed: IntProperty(name="シード", default=1, min=0)
     curviness: FloatProperty(name="曲がり・ゆらぎ", default=1.0, min=0.0, max=3.0)
     nod: FloatProperty(name="穂のうなだれ", default=0.35, min=0.0, max=2.5,
@@ -1128,79 +1142,165 @@ class MESH_OT_yomogi_add(bpy.types.Operator):
     flower_color2: FloatVectorProperty(name="花 色 2", subtype='COLOR', size=3,
                                        default=(0.30, 0.22, 0.16), min=0.0, max=1.0,
                                        description="色 1 とノイズで混ぜて色ムラを作る")
+    split_stems: BoolProperty(name="茎ごとに分ける", default=True,
+                              description="茎 1 本ごとに別オブジェクトにし、原点をその茎の根元に置く. "
+                                          "オフなら 1 つのオブジェクト (原点は株の中心の地面)")
 
-    def draw(self, context):
-        col = self.layout.column()
-        col.use_property_split = True
-        col.use_property_decorate = False
 
-        box = col.box()
-        box.label(text="基本", icon='OUTLINER_OB_MESH')
-        box.prop(self, "seed")
-        box.prop(self, "curviness")
-        box.prop(self, "nod")
-        box.prop(self, "detail")
+SECTIONS = (
+    ("基本", 'OUTLINER_OB_MESH', ("seed", "curviness", "nod", "detail", "split_stems")),
+    ("株・茎", 'CURVE_PATH', ("stem_count", "spread", "height", "height_var", "lean",
+                             "stem_radius", "stem_sides")),
+    ("葉の付き方", 'OUTLINER_DATA_LIGHTPROBE', ("leaves_per_stem", "rosette_leaves",
+                                              "branching", "axillary", "droop")),
+    ("葉の形", 'MOD_SMOOTH', ("leaf_length", "leaf_width", "lobes", "lobe_depth",
+                             "lobe_slant", "teeth", "fold", "curl", "wrinkle")),
+    ("花穂", 'OUTLINER_OB_POINTCLOUD', ("flower_start", "flower_density", "head_size")),
+    ("色", 'COLOR', ("leaf_color", "leaf_color2", "leaf_noise_scale", "vein_color",
+                     "underside_color", "stem_color", "leaf_roughness", "leaf_sheen",
+                     "flower_color", "flower_color2")),
+)
 
-        box = col.box()
-        box.label(text="株・茎", icon='CURVE_PATH')
-        for n in ("stem_count", "spread", "height", "height_var", "lean",
-                  "stem_radius", "stem_sides"):
-            box.prop(self, n)
 
-        box = col.box()
-        box.label(text="葉の付き方", icon='OUTLINER_DATA_LIGHTPROBE')
-        for n in ("leaves_per_stem", "rosette_leaves", "branching", "axillary", "droop"):
-            box.prop(self, n)
+def _yomogi_root(obj):
+    """obj が属するヨモギの親 (Empty). なければ None."""
+    while obj is not None:
+        if obj.get("yomogi"):
+            return obj
+        obj = obj.parent
+    return None
 
-        box = col.box()
-        box.label(text="葉の形", icon='MOD_SMOOTH')
-        for n in ("leaf_length", "leaf_width", "lobes", "lobe_depth", "lobe_slant",
-                  "teeth", "fold", "curl", "wrinkle"):
-            box.prop(self, n)
 
-        box = col.box()
-        box.label(text="花穂", icon='OUTLINER_OB_POINTCLOUD')
-        for n in ("flower_start", "flower_density", "head_size"):
-            box.prop(self, n)
+def _build_into(context, root, p):
+    """root (Empty) の下に茎ごとのメッシュを作る. 原点は各茎の根元 (地面)."""
+    mats = make_materials(p)
+    parts = build_yomogi(p)
+    if not p.split_stems:
+        merged = MeshBuilder()
+        for _, bld in parts:
+            merged.merge(bld)
+        parts = [(Vector((0.0, 0.0, 0.0)), merged)]
+    coll = root.users_collection[0] if root.users_collection else context.collection
+    objs, nv = [], 0
+    for i, (base, bld) in enumerate(parts):
+        if not bld.faces:
+            continue
+        name = "Yomogi_Stem_%02d" % (i + 1) if len(parts) > 1 else "Yomogi_Mesh"
+        me = bld.to_mesh(name, (base.x, base.y, 0.0))
+        for m in mats:
+            me.materials.append(m)
+        ob = bpy.data.objects.new(name, me)
+        ob.location = (base.x, base.y, 0.0)
+        ob.parent = root
+        coll.objects.link(ob)
+        objs.append(ob)
+        nv += len(me.vertices)
+    return objs, nv
 
-        box = col.box()
-        box.label(text="色", icon='COLOR')
-        for n in ("leaf_color", "leaf_color2", "leaf_noise_scale", "vein_color",
-                  "underside_color", "stem_color", "leaf_roughness", "leaf_sheen",
-                  "flower_color", "flower_color2"):
-            box.prop(self, n)
+
+class MESH_OT_yomogi_add(bpy.types.Operator):
+    """サイドバーの設定でヨモギを生成し、3D カーソル位置に追加"""
+    bl_idname = "mesh.yomogi_add"
+    bl_label = "ヨモギを生成"
+    bl_options = {'UNDO'}
 
     def execute(self, context):
-        builder = build_yomogi(self)
-        me = builder.to_mesh("Yomogi")
-        for mat in make_materials(self):
-            me.materials.append(mat)
-
-        obj = bpy.data.objects.new("Yomogi", me)
-        obj.location = context.scene.cursor.location.copy()
-        context.collection.objects.link(obj)
+        p = context.scene.yomogi
+        root = bpy.data.objects.new("Yomogi", None)     # 株全体の親. 原点 = 株の中心の地面
+        root.empty_display_type = 'PLAIN_AXES'
+        root.empty_display_size = 0.05
+        root.location = context.scene.cursor.location.copy()
+        root["yomogi"] = True
+        context.collection.objects.link(root)
+        objs, nv = _build_into(context, root, p)
         for o in context.selected_objects:
             o.select_set(False)
-        obj.select_set(True)
-        context.view_layer.objects.active = obj
+        root.select_set(True)
+        context.view_layer.objects.active = root
+        self.report({'INFO'}, "ヨモギ: %d オブジェクト / %d 頂点" % (len(objs), nv))
+        return {'FINISHED'}
 
-        self.report({'INFO'}, "ヨモギ: %d 頂点 / %d 面" % (len(me.vertices), len(me.polygons)))
+
+class MESH_OT_yomogi_rebuild(bpy.types.Operator):
+    """選択中のヨモギを、今のサイドバーの設定で作り直す (位置・回転はそのまま)"""
+    bl_idname = "mesh.yomogi_rebuild"
+    bl_label = "選択中のヨモギを更新"
+    bl_options = {'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        return _yomogi_root(context.active_object) is not None
+
+    def execute(self, context):
+        root = _yomogi_root(context.active_object)
+        for ch in list(root.children):
+            me = ch.data if ch.type == 'MESH' else None
+            bpy.data.objects.remove(ch, do_unlink=True)
+            if me is not None and me.users == 0:
+                bpy.data.meshes.remove(me)
+        objs, nv = _build_into(context, root, context.scene.yomogi)
+        root.select_set(True)
+        context.view_layer.objects.active = root
+        self.report({'INFO'}, "ヨモギ: %d オブジェクト / %d 頂点" % (len(objs), nv))
+        return {'FINISHED'}
+
+
+class MESH_OT_yomogi_seed(bpy.types.Operator):
+    """シードをランダムに変える"""
+    bl_idname = "mesh.yomogi_random_seed"
+    bl_label = "ランダム"
+    bl_options = {'UNDO'}
+
+    def execute(self, context):
+        context.scene.yomogi.seed = random.randint(0, 99999)
         return {'FINISHED'}
 
 
 class VIEW3D_PT_yomogi(bpy.types.Panel):
     bl_label = "ヨモギ生成"
+    bl_idname = "VIEW3D_PT_yomogi"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = "ヨモギ"
 
     def draw(self, context):
         layout = self.layout
-        op = layout.operator(MESH_OT_yomogi_add.bl_idname, text="ヨモギを追加 (秋・開花)",
-                             icon='OUTLINER_OB_POINTCLOUD')
-        op.seed = random.randint(0, 99999)
-        layout.label(text="生成後、左下の「調整」パネルで")
-        layout.label(text="形・色を変更できます")
+        layout.operator(MESH_OT_yomogi_add.bl_idname, text="ヨモギを生成 (秋・開花)",
+                        icon='ADD')
+        layout.operator(MESH_OT_yomogi_rebuild.bl_idname, icon='FILE_REFRESH')
+        row = layout.row(align=True)
+        row.prop(context.scene.yomogi, "seed")
+        row.operator(MESH_OT_yomogi_seed.bl_idname, text="", icon='FILE_REFRESH')
+
+
+def _make_section_panel(idx, title, icon, names):
+    def draw_header(self, context):
+        self.layout.label(text=title, icon=icon)
+
+    def draw(self, context):
+        col = self.layout.column()
+        col.use_property_split = True
+        col.use_property_decorate = False
+        p = context.scene.yomogi
+        for n in names:
+            if n != "seed":
+                col.prop(p, n)
+
+    return type("VIEW3D_PT_yomogi_%d" % idx, (bpy.types.Panel,), {
+        "bl_label": title,
+        "bl_idname": "VIEW3D_PT_yomogi_%d" % idx,
+        "bl_space_type": 'VIEW_3D',
+        "bl_region_type": 'UI',
+        "bl_category": "ヨモギ",
+        "bl_parent_id": "VIEW3D_PT_yomogi",
+        "bl_options": {'DEFAULT_CLOSED'} if idx > 0 else set(),
+        "draw_header": draw_header,
+        "draw": draw,
+    })
+
+
+SECTION_PANELS = tuple(_make_section_panel(i, t, ic, ns)
+                       for i, (t, ic, ns) in enumerate(SECTIONS))
 
 
 def menu_func(self, context):
@@ -1208,17 +1308,20 @@ def menu_func(self, context):
                          icon='OUTLINER_OB_MESH')
 
 
-classes = (MESH_OT_yomogi_add, VIEW3D_PT_yomogi)
+classes = (YomogiSettings, MESH_OT_yomogi_add, MESH_OT_yomogi_rebuild, MESH_OT_yomogi_seed,
+           VIEW3D_PT_yomogi) + SECTION_PANELS
 
 
 def register():
     for c in classes:
         bpy.utils.register_class(c)
+    bpy.types.Scene.yomogi = PointerProperty(type=YomogiSettings)
     bpy.types.VIEW3D_MT_mesh_add.append(menu_func)
 
 
 def unregister():
     bpy.types.VIEW3D_MT_mesh_add.remove(menu_func)
+    del bpy.types.Scene.yomogi
     for c in reversed(classes):
         bpy.utils.unregister_class(c)
 
