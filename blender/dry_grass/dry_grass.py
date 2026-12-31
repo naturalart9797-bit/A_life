@@ -18,7 +18,7 @@
 bl_info = {
     "name": "Dry Grass Generator (チガヤ)",
     "author": "A_life",
-    "version": (3, 4, 0),
+    "version": (3, 5, 0),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > 乾燥草",
     "description": "秋のチガヤのような草を 1 株ずつ軽いメッシュで生成する。色はサイドバーのグラデーションで設定",
@@ -50,10 +50,10 @@ SETTINGS = {
     "shoots": ("int", 5, 1, 30, "芽の数", "葉をまとめて出す芽の数。葉は芽ごとに鞘から左右交互に出る"),
     "base_radius": ("float", 0.1, 0.0, 1.0, "広がる範囲", "芽が散らばる範囲の半径 (m)。チガヤは地下茎で広がる"),
     "blade_width": ("float", 0.008, 0.001, 0.1, "葉の幅", "葉の最大幅 (m)"),
-    "sheath": ("float", 0.07, 0.0, 0.5, "鞘の高さ", "芽の根元で葉の鞘が重なった束の高さ (葉の長さに対する割合)。葉はこの束の上から扇状に開く"),
-    "sheath_width": ("float", 1.1, 0.1, 3.0, "鞘の太さ", "鞘の束の太さ (葉の幅に対する倍率)。束は葉の並ぶ向きに少し平たい"),
+    "sheath": ("float", 0.08, 0.0, 0.5, "鞘の高さ", "葉の下部が鞘になって互いに包み合い、束のまま立ち上がる高さ (葉の長さに対する割合)"),
+    "sheath_width": ("float", 1.0, 0.1, 3.0, "鞘の太さ", "鞘が重なった束の太さ (葉の幅に対する倍率)"),
     "bury": ("float", 0.01, 0.0, 0.1, "埋まる深さ", "根元が地面に埋まる深さ (m)。原点は地面の位置のまま"),
-    "old_sheaths": ("float", 0.5, 0.0, 3.0, "古い枯れ鞘", "根元に残る、古い枯れた鞘の切れ端の量 (芽 1 本あたりの平均枚数)"),
+    "old_sheaths": ("float", 0.5, 0.0, 3.0, "古い枯れ鞘", "根元を外側から包む、古い枯れた鞘の切れ端の量 (芽 1 本あたりの平均枚数)。色は「枯れ葉の色」"),
     "spread": ("float", 12.0, 0.0, 85.0, "葉の開き", "鞘から出た葉が垂直から開く角度 (度)"),
     "variation": ("float", 0.7, 0.0, 1.0, "ばらつき", "葉ごとの長さ・開き・しなり・曲がりのばらつき"),
     # しなり
@@ -156,6 +156,9 @@ ATTR_SHEATH = "grass_sheath"  # 鞘の束で 1、葉の付け根の少し上ま�
 ATTR_PICK = "grass_pick"  # 葉ごとの乱数 0..1 (マテリアルが「赤い葉の割合」と比べて緑の葉か赤い葉かを選ぶ)
 
 
+COLS = (-1.0, -0.5, 0.0, 0.5, 1.0)  # 葉の断面の頂点 (幅方向の位置)
+
+
 class MeshBuilder:
     def __init__(self):
         self.verts = []
@@ -175,7 +178,8 @@ class MeshBuilder:
         a[ATTR_MID].append(mid)
 
     def add_leaf(self, pts, widths, folds, side0, twist, rand, dead, pointed=True, floor=0.0, sheath=None):
-        """中央の脈で V 字に折れた葉 (3 頂点 × 行)。pointed なら先端は 1 点にすぼめ、そうでなければ平らに途切れる。"""
+        """中央の脈で折れた葉 (5 頂点 × 行、断面は放物線なので深く折ると U 字に巻く)。
+        pointed なら先端は 1 点にすぼめ、そうでなければ平らに途切れる。"""
         if not pointed:
             pts = pts + [pts[-1]]  # 下のループが最後の行まで作るように番兵を足す
         o = len(self.verts)
@@ -189,45 +193,24 @@ class MeshBuilder:
             side = Quaternion(tan, twist * t) @ side
             nrm = tan.cross(side)
             hw = widths[i] * 0.5
-            lift = nrm * (widths[i] * folds[i] * 0.5)
+            lift = widths[i] * folds[i] * 0.5
             p = pts[i]
-            for j, q in enumerate((p - side * hw + lift, p, p + side * hw + lift)):
+            for j, u in enumerate(COLS):
+                q = p + side * (hw * u) + nrm * (lift * u * u)
                 q.z = max(q.z, floor)
-                self._vert(q, t, rand, dead, 1.0 if j == 1 else 0.0, sheath)
+                self._vert(q, t, rand, dead, 1.0 if j == len(COLS) // 2 else 0.0, sheath)
         rows = n - 1
+        nc = len(COLS)
         for i in range(rows - 1):
-            a, b = o + i * 3, o + (i + 1) * 3
-            self.faces.append((a, a + 1, b + 1, b))
-            self.faces.append((a + 1, a + 2, b + 2, b + 1))
+            a, b = o + i * nc, o + (i + 1) * nc
+            for j in range(nc - 1):
+                self.faces.append((a + j, a + j + 1, b + j + 1, b + j))
         if not pointed:
             return
         self._vert(pts[-1].copy(), 1.0, rand, dead, 0.0)
-        a, tip = o + (rows - 1) * 3, len(self.verts) - 1
-        self.faces.append((a, a + 1, tip))
-        self.faces.append((a + 1, a + 2, tip))
-
-
-    def add_bundle(self, base, axis, fan, height, radius, flat, rand, sides=8, rows=4):
-        """芽の根元の鞘の束: 葉の並ぶ向き fan に長く、それと直角に flat 倍だけ平たい、少し先細りの筒。上はふたをする。"""
-        o = len(self.verts)
-        fan = (fan - axis * fan.dot(axis)).normalized()
-        other = axis.cross(fan)
-        for i in range(rows + 1):
-            u = i / rows
-            c = base + axis * (height * u)
-            r = radius * lerp(1.15, 0.8, u)  # 根元がわずかに太い
-            for k in range(sides):
-                ang = math.tau * k / sides
-                self._vert(c + (fan * math.cos(ang) + other * (math.sin(ang) * flat)) * r, 0.0, rand, 0.0, 0.0, 1.0)
-        for i in range(rows):
-            for k in range(sides):
-                k2 = (k + 1) % sides
-                a, b = o + i * sides, o + (i + 1) * sides
-                self.faces.append((a + k, a + k2, b + k2, b + k))
-        self._vert(base + axis * height, 0.0, rand, 0.0, 0.0, 1.0)
-        top, a = len(self.verts) - 1, o + rows * sides
-        for k in range(sides):
-            self.faces.append((a + k, a + (k + 1) % sides, top))
+        a, tip = o + (rows - 1) * nc, len(self.verts) - 1
+        for j in range(nc - 1):
+            self.faces.append((a + j, a + j + 1, tip))
 
 
 def build_mesh(s):
@@ -238,7 +221,6 @@ def build_mesh(s):
     spread = math.radians(s.spread)
     v = s.variation
     n = s.segments
-    ns = 3 if s.sheath > 0 else 0
     # 株全体が少し片側に傾く (完全な放射状にしない)
     lean_az = rng.uniform(0.0, math.tau)
     lean = Vector((math.cos(lean_az), math.sin(lean_az), 0.0)) * (rng.uniform(0.0, 0.35) * v)
@@ -264,58 +246,71 @@ def build_mesh(s):
         age = 1.0 / (1.0 + k * 0.5)
         side = 1.0 if k % 2 == 0 else -1.0
         pdir = Vector((math.cos(sh["plane"]), math.sin(sh["plane"]), 0.0)) * side
-        # 葉は鞘の束の上部から出る。外側の古い葉は束の端の少し低い位置から、内側の若い葉は中央の高い位置から
+        # 根元: 葉の下部 (鞘) が U 字に巻いて内側の葉を包み、互い違いに重なって 1 本の束に見える。
+        # 外側の古い葉ほど鞘が太く (外から包む)、短い。内側の若い葉は細く、長い鞘の中から伸びてくる
         bundle_r = s.blade_width * s.sheath_width * 0.5
-        start = sh["pos"] + sh["axis"] * (sh["sheath"] * lerp(0.7, 1.0, 1.0 - age)) + pdir * (bundle_r * 0.6 * age)
+        wrap_r = bundle_r * lerp(0.35, 1.0, age)
+        sheath_len = (sh["sheath"] * lerp(1.15, 0.6, age) + s.bury) if sh["sheath"] > 0 else 0.0
+        start = sh["pos"] - sh["axis"] * s.bury + pdir * (wrap_r * 0.5)
         out = horizontal(sh["axis"], pdir) * 0.4 + pdir * age \
             + Vector((rng.gauss(0, 1), rng.gauss(0, 1), 0.0)) * 0.3 * v
         out = horizontal(out, pdir)
         elev0 = spread * (0.3 + 1.0 * age) * lerp(1.0, rng.uniform(0.3, 1.7), v)
         total = s.height * lerp(1.0, rng.uniform(0.4, 1.0), v) * sh["vigor"] * (0.5 + 0.5 * age)
-        blade_len = max(total - sh["sheath"], total * 0.4)
+        blade_len = max(total - sheath_len, total * 0.4)
         droop = s.droop * lerp(1.0, rng.uniform(0.3, 1.7), v) * (0.6 + 0.6 * age) * (1.5 if dead else 1.0)
         curl = rng.gauss(0.0, 0.4) * v
         kink = None
         if rng.random() < s.kink_ratio * (0.5 + age):
             kink = (rng.uniform(0.4, 0.75), math.radians(rng.uniform(20.0, 45.0)))
-        pts = leaf_curve(rng, start, sh["axis"], 0.0, 0, out, elev0, blade_len, n, droop,
+        ns = 3 if sheath_len > 0 else 0
+        pts = leaf_curve(rng, start, sh["axis"], sheath_len, ns, out, elev0, blade_len, n, droop,
                          wind * (0.5 if dead else 1.0), curl, kink)
-        # 幅と折れ: 葉身は付け根で細く (鞘につながる)、2 割ほどで最大になって長くとがる。付け根ほど深く折れる
+        # 幅と折れ: 鞘は内側の葉を包む太さで深く U 字に巻く。鞘の口でいったん少し細くなり、
+        # 葉身は 2 割ほどで最大幅になって長くとがる。V 字の折れは先へ行くほど平らになる
         width = s.blade_width * lerp(1.0, rng.uniform(0.7, 1.2), v) * (0.7 + 0.3 * age)
+        sheath_w = max(wrap_r * 2.2, width * 0.6)
         widths, folds = [], []
+        for i in range(ns):
+            u = i / max(1, ns)
+            widths.append(lerp(sheath_w, sheath_w * 0.85, u))
+            folds.append(1.6)
+        collar = width * 0.55
         for i in range(n + 1):
             t = i / n
-            widths.append(width * min(1.0, 0.3 + 3.5 * t) * (1.0 - t) ** 0.75)
-            folds.append(lerp(0.9, s.fold, smoothstep(0.0, 0.2, t)) * (1.0 - 0.75 * t))
+            w = width * min(1.0, 0.55 + 2.25 * t) * (1.0 - t) ** 0.75
+            if ns:
+                w = lerp(lerp(sheath_w * 0.85, collar, smoothstep(0.0, 0.04, t)), w, smoothstep(0.03, 0.15, t))
+            widths.append(w)
+            folds.append(lerp(1.6 if ns else 0.9, s.fold, smoothstep(0.0, 0.15, t)) * (1.0 - 0.75 * t))
         # 色のずれ: 外側の古い葉ほど先へずれる (= 紅葉・枯れが進んで見える)
         rand = min(0.5, max(-0.5, rng.uniform(-0.3, 0.3) + (age - 0.6) * 0.5))
         side0 = UP.cross(out)
         mb = sh["mb"]
         mb.pick = rng.random()
-        mb.add_leaf(pts, widths, folds, side0, s.twist * rng.uniform(-1.0, 1.0) * 2.0, rand, 1.0 if dead else 0.0)
-    # 鞘の束と、根元に残る古い枯れ鞘
+        mb.sheath_fade = (ns + 1.5) / (ns + n) if ns else 0.08  # 鞘の部分は鞘の色、鞘の口の先で葉の色へ
+        mb.add_leaf(pts, widths, folds, side0, s.twist * rng.uniform(-1.0, 1.0), rand, 1.0 if dead else 0.0,
+                    floor=-s.bury)
+    # 根元に残る古い枯れ鞘 (いちばん外側から包む、先の無くなった鞘)
     for sh in shoots:
         mb = sh["mb"]
         if not mb.faces:
             continue
         mb.pick = 0.0
-        fan = Vector((math.cos(sh["plane"]), math.sin(sh["plane"]), 0.0))
         bundle_r = s.blade_width * s.sheath_width * 0.5
         base = sh["pos"] - sh["axis"] * s.bury  # 少し地面に埋める
-        if sh["sheath"] > 0:
-            mb.add_bundle(base, sh["axis"], fan, sh["sheath"] + s.bury, bundle_r, 0.6, rng.uniform(-0.2, 0.2))
         count = int(s.old_sheaths) + (1 if rng.random() < s.old_sheaths % 1.0 else 0)
         for _ in range(count):
-            # 古い鞘: 束を外側から包む短い切れ端。深く折れて束に沿い、先は平らに途切れる。色は鞘の色
+            # 古い鞘: 束を外側から包む短い切れ端。深く U 字に巻いて束に沿い、先は平らに途切れる
             az = rng.uniform(0.0, math.tau)
             o = Vector((math.cos(az), math.sin(az), 0.0))
-            p0 = base + o * (bundle_r * 0.85)
-            h = max(sh["sheath"], s.height * 0.02) * rng.uniform(0.45, 1.0) + s.bury
-            d = (sh["axis"] + o * math.tan(math.radians(rng.uniform(3.0, 15.0)))).normalized()
+            p0 = base + o * (bundle_r * 0.55)
+            h = max(sh["sheath"], s.height * 0.02) * rng.uniform(0.3, 0.7) + s.bury
+            d = (sh["axis"] + o * math.tan(math.radians(rng.uniform(2.0, 10.0)))).normalized()
             pts = [p0 + d * (h * j / 3) for j in range(4)]
-            w = bundle_r * 2.0 * rng.uniform(0.9, 1.2)
-            mb.add_leaf(pts, [w, w * 0.95, w * 0.85, w * 0.7], [1.3, 1.2, 1.0, 0.8], o.cross(UP), rng.uniform(-0.3, 0.3),
-                        0.0, 0.0, pointed=False, floor=-s.bury, sheath=1.0)
+            w = bundle_r * 2.4 * rng.uniform(0.9, 1.2)
+            mb.add_leaf(pts, [w, w * 0.95, w * 0.85, w * 0.7], [1.6, 1.5, 1.3, 1.0], UP.cross(o), rng.uniform(-0.3, 0.3),
+                        0.0, 1.0, pointed=False, floor=-s.bury, sheath=1.0)  # 色は「枯れ葉の色」
     return [(sh["pos"], sh["mb"]) for sh in shoots if sh["mb"].faces]
 
 
